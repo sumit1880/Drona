@@ -1,0 +1,277 @@
+"""Streamlit dashboard for the Drone Security Analyst Agent (Step 3: keyword parser)."""
+
+from __future__ import annotations
+
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+import streamlit as st
+
+from core.db import (
+    init_db,
+    list_alerts,
+    list_frames,
+    list_incidents,
+    list_tracks,
+    search_observations,
+    update_incident_status,
+)
+from core.models import FrameInput, load_config
+from core.pipeline import (
+    PARSER_LABEL,
+    FrameResult,
+    load_scenario_frames,
+    process_frame,
+    run_scenario,
+)
+from core.rules import get_blind_spots
+
+
+def _new_temp_db_path() -> str:
+    tmp_dir = tempfile.mkdtemp(prefix="drona_")
+    return str(Path(tmp_dir) / "drona.db")
+
+
+def _record_logs(results: list[FrameResult]) -> None:
+    for res in results:
+        if res.ignored_duplicate:
+            continue
+        for line in res.logs:
+            st.session_state["event_logs"].append(
+                {
+                    "frame_id": res.frame.frame_id,
+                    "time": res.frame.time.strftime("%Y-%m-%d %H:%M"),
+                    "zone": res.frame.zone,
+                    "parser": res.parser_label,
+                    "log": line,
+                }
+            )
+
+
+def _init_session(*, load_demo: bool) -> None:
+    db_path = _new_temp_db_path()
+    conn = init_db(db_path)
+    cfg = load_config()
+    demo_frames = load_scenario_frames("demo")
+
+    st.session_state["db_path"] = db_path
+    st.session_state["event_logs"] = []
+    st.session_state["demo_frames"] = demo_frames
+    st.session_state["demo_index"] = 0
+
+    if load_demo:
+        results = run_scenario(conn, demo_frames, cfg)
+        _record_logs(results)
+        st.session_state["demo_index"] = len(demo_frames)
+
+    conn.close()
+
+
+def main() -> None:
+    st.set_page_config(page_title="Drona — Drone Security Analyst", layout="wide")
+    cfg = load_config()
+
+    if "db_path" not in st.session_state:
+        _init_session(load_demo=True)
+
+    st.title("Drona — Drone Security Analyst")
+    st.caption(f"Perception mode: **{PARSER_LABEL}** (no Gemini yet)")
+
+    conn = init_db(st.session_state["db_path"])
+    try:
+        frames = list_frames(conn)
+        incidents = list_incidents(conn)
+        alerts = list_alerts(conn)
+        latest_time = (
+            datetime.fromisoformat(frames[-1]["time"])
+            if frames
+            else datetime(2026, 12, 10, 0, 0)
+        )
+        blind_spots = get_blind_spots(conn, latest_time, cfg)
+
+        tab_monitor, tab_alerts, tab_search, tab_ask = st.tabs(
+            ["Monitor", "Alerts", "Search & History", "Ask"]
+        )
+
+        with tab_monitor:
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Indexed Frames", len(frames))
+            c2.metric(
+                "Open Incidents",
+                sum(1 for inc in incidents if inc["status"] == "open"),
+            )
+            c3.metric("Total Alerts", len(alerts))
+            c4.metric(
+                "Blind Spots",
+                sum(1 for bs in blind_spots if bs.is_blind_spot),
+            )
+
+            demo_frames: list[FrameInput] = st.session_state["demo_frames"]
+            demo_idx: int = st.session_state["demo_index"]
+
+            b1, b2, b3, b4 = st.columns(4)
+            if b1.button("Next Frame", disabled=(demo_idx >= len(demo_frames))):
+                res = process_frame(conn, demo_frames[demo_idx], cfg)
+                _record_logs([res])
+                st.session_state["demo_index"] = demo_idx + 1
+                st.rerun()
+
+            if b2.button("Play Remaining Demo", disabled=(demo_idx >= len(demo_frames))):
+                results = run_scenario(conn, demo_frames[demo_idx:], cfg)
+                _record_logs(results)
+                st.session_state["demo_index"] = len(demo_frames)
+                st.rerun()
+
+            if b3.button("Reload Demo (Fresh DB)"):
+                conn.close()
+                _init_session(load_demo=True)
+                st.rerun()
+
+            if b4.button("Reset (Empty DB)"):
+                conn.close()
+                _init_session(load_demo=False)
+                st.rerun()
+
+            with st.expander("Type your own frame", expanded=False):
+                with st.form("custom_frame_form"):
+                    fc1, fc2, fc3 = st.columns(3)
+                    fid = fc1.text_input("Frame ID", value=f"F{len(frames) + 101:03d}")
+                    did = fc2.text_input("Drone ID", value="D1")
+                    zone = fc3.selectbox("Zone", options=list(cfg.zones.keys()))
+
+                    fc4, fc5, fc6 = st.columns(3)
+                    ts = fc4.text_input(
+                        "Time (ISO)",
+                        value=latest_time.isoformat(),
+                    )
+                    battery = fc5.number_input("Battery %", min_value=-10.0, max_value=110.0, value=85.0)
+                    altitude = fc6.number_input("Altitude (m)", min_value=-5.0, max_value=300.0, value=30.0)
+                    text = st.text_area(
+                        "Observation text",
+                        value="Blue Ford F150 truck parked at the garage.",
+                    )
+                    submitted = st.form_submit_button("Submit Frame")
+
+                if submitted:
+                    custom_frame = FrameInput(
+                        frame_id=fid.strip(),
+                        drone_id=did.strip(),
+                        time=datetime.fromisoformat(ts.strip()),
+                        zone=zone,
+                        battery=float(battery),
+                        altitude_m=float(altitude),
+                        text=text,
+                    )
+                    res = process_frame(conn, custom_frame, cfg)
+                    _record_logs([res])
+                    st.rerun()
+
+            st.subheader(f"Event Logs ({PARSER_LABEL})")
+            logs = st.session_state.get("event_logs", [])
+            if logs:
+                for entry in reversed(logs):
+                    st.markdown(
+                        f"- `{entry['frame_id']}` **{entry['log']}** — _{entry['parser']}_"
+                    )
+            else:
+                st.info("No frames processed yet. Click Next Frame or Reload Demo.")
+
+            st.subheader("Blind-Spot Status (Key Zones)")
+            st.dataframe(
+                [
+                    {
+                        "zone": bs.zone,
+                        "last_seen": bs.last_seen.isoformat() if bs.last_seen else "Never",
+                        "minutes_since": round(bs.minutes_since, 1),
+                        "blind_spot": bs.is_blind_spot,
+                    }
+                    for bs in blind_spots
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.subheader("Indexed Frames")
+            st.dataframe(frames, use_container_width=True, hide_index=True)
+
+        with tab_alerts:
+            st.subheader("Incidents & Append-Only Alerts")
+            if not incidents:
+                st.info("No incidents recorded.")
+            for inc in reversed(incidents):
+                inc_alerts = list_alerts(conn, int(inc["id"]))
+                header = (
+                    f"Incident #{inc['id']} | {inc['severity']} | {inc['status']} | "
+                    f"zone={inc['zone']} | track={inc['track_id']}"
+                )
+                with st.expander(header, expanded=(inc["status"] == "open")):
+                    st.write(
+                        f"Opened: `{inc['opened_at']}` | Last seen: `{inc['last_seen']}` | "
+                        f"Verification: `{inc['verification'] or 'n/a'}`"
+                    )
+                    for al in inc_alerts:
+                        st.warning(
+                            f"**{al['rule_id']}** ({al['severity']}) @ `{al['frame_id']}`: "
+                            f"{al['message']} [{PARSER_LABEL}]"
+                        )
+                    ac1, ac2 = st.columns(2)
+                    if ac1.button("Acknowledge", key=f"ack_{inc['id']}", disabled=(inc["status"] != "open")):
+                        update_incident_status(conn, int(inc["id"]), "acknowledged")
+                        st.rerun()
+                    if ac2.button("Resolve", key=f"res_{inc['id']}", disabled=(inc["status"] == "resolved")):
+                        update_incident_status(conn, int(inc["id"]), "resolved")
+                        st.rerun()
+
+        with tab_search:
+            st.subheader(f"Search & History ({PARSER_LABEL})")
+            sc1, sc2, sc3, sc4 = st.columns(4)
+            query_text = sc1.text_input(
+                "Search text",
+                placeholder="e.g. Show all truck events",
+            )
+            obj_filter = sc2.selectbox(
+                "Object type",
+                options=["", "person", "vehicle", "animal", "fire", "smoke", "unknown"],
+            )
+            zone_filter = sc3.selectbox(
+                "Zone",
+                options=["", *list(cfg.zones.keys())],
+            )
+            sev_filter = sc4.selectbox(
+                "Alert severity",
+                options=["", "WARNING", "MEDIUM", "HIGH", "CRITICAL"],
+            )
+
+            sc5, sc6 = st.columns(2)
+            start_filter = sc5.text_input("Start time (ISO)", placeholder="2026-12-10T00:00:00")
+            end_filter = sc6.text_input("End time (ISO)", placeholder="2026-12-10T23:59:59")
+
+            matches = search_observations(
+                conn,
+                query=query_text or None,
+                obj_type=obj_filter or None,
+                zone=zone_filter or None,
+                start=start_filter.strip() or None,
+                end=end_filter.strip() or None,
+                severity=sev_filter or None,
+            )
+            st.write(f"Found **{len(matches)}** matching row(s) (`{PARSER_LABEL}`).")
+            st.dataframe(matches, use_container_width=True, hide_index=True)
+
+            st.subheader("Tracked Objects & Visits")
+            st.dataframe(list_tracks(conn), use_container_width=True, hide_index=True)
+
+        with tab_ask:
+            st.subheader("Ask Analyst")
+            st.info(
+                f"Currently running in **{PARSER_LABEL}** mode (no Gemini yet). "
+                "Natural-language Analyst Q&A will be added in Step 5; use **Search & History** "
+                "to run queries like 'Show all truck events'."
+            )
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

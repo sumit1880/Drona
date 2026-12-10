@@ -1,0 +1,57 @@
+{
+  "zones": {
+    "main_gate": {
+      "type": "entry",
+      "key_zone": true
+    },
+    "back_gate": {
+      "type": "entry",
+      "key_zone": true
+    },
+    "storage_shed": {
+      "type": "restricted",
+      "key_zone": true
+    },
+    "driveway": {
+      "type": "open",
+      "key_zone": false
+    },
+    "garage": {
+      "type": "open",
+      "key_zone": false
+    }
+  },
+  "night_hours": {
+    "start": 22,
+    "end": 6
+  },
+  "thresholds": {
+    "gemini_timeout_s": 8,
+    "person_reid_window_s": 120,
+    "visit_gap_s": 600,
+    "dwell_gap_s": 120,
+    "loiter_threshold_s": 120,
+    "unknown_vehicle_visit_threshold": 3,
+    "battery_warning_pct": 20,
+    "battery_critical_pct": 10,
+    "max_altitude_m": 120,
+    "blind_spot_minutes": 30,
+    "incident_window_s": 600
+  },
+  "model": "gemini-3.5-flash-lite",
+  "prompt_version": "v1",
+  "owner_vehicle": {
+    "label": "Owner vehicle",
+    "type": "vehicle",
+    "colour": "silver",
+    "make": "Toyota",
+    "plate": "OWN-101",
+    "zones": [
+      "main_gate",
+      "driveway",
+      "garage"
+    ],
+    "from_hour": 0,
+    "to_hour": 24
+  }
+}

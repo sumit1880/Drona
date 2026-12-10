@@ -1,0 +1,124 @@
+{
+  "demo": [
+    {
+      "frame_id": "F001",
+      "drone_id": "D1",
+      "time": "2026-12-10T00:01:00",
+      "zone": "main_gate",
+      "battery": 95,
+      "altitude_m": 30,
+      "text": "A person in a black hoodie is standing near the main gate.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F002",
+      "drone_id": "D1",
+      "time": "2026-12-10T00:02:30",
+      "zone": "main_gate",
+      "battery": 94,
+      "altitude_m": 30,
+      "text": "The person in a black hoodie is still waiting near the main gate.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F003",
+      "drone_id": "D1",
+      "time": "2026-12-10T00:04:00",
+      "zone": "main_gate",
+      "battery": 93,
+      "altitude_m": 30,
+      "text": "The person in a black hoodie is loitering near the main gate.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F004",
+      "drone_id": "D1",
+      "time": "2026-12-10T00:10:00",
+      "zone": "back_gate",
+      "battery": 92,
+      "altitude_m": 28,
+      "text": "No person visible near the back gate, area is clear.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F005",
+      "drone_id": "D1",
+      "time": "2026-12-10T00:15:00",
+      "zone": "storage_shed",
+      "battery": 91,
+      "altitude_m": 25,
+      "text": "Storage shed perimeter is clear.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F006",
+      "drone_id": "D1",
+      "time": "2026-12-10T11:45:00",
+      "zone": "main_gate",
+      "battery": 86,
+      "altitude_m": 30,
+      "text": "Silver Toyota with plate OWN-101 entering the main gate.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F007",
+      "drone_id": "D1",
+      "time": "2026-12-10T11:50:00",
+      "zone": "back_gate",
+      "battery": 85,
+      "altitude_m": 28,
+      "text": "Back gate is clear.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F008",
+      "drone_id": "D1",
+      "time": "2026-12-10T11:55:00",
+      "zone": "storage_shed",
+      "battery": 84,
+      "altitude_m": 25,
+      "text": "A person in a green vest walking near the storage shed.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F009",
+      "drone_id": "D1",
+      "time": "2026-12-10T12:00:00",
+      "zone": "garage",
+      "battery": 82,
+      "altitude_m": 25,
+      "text": "Blue Ford F150 truck parked at the garage.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F010",
+      "drone_id": "D1",
+      "time": "2026-12-10T12:05:00",
+      "zone": "driveway",
+      "battery": 80,
+      "altitude_m": 25,
+      "text": "A red fire hydrant near the driveway, no person or vehicle visible.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F011",
+      "drone_id": "D1",
+      "time": "2026-12-10T14:30:00",
+      "zone": "garage",
+      "battery": 75,
+      "altitude_m": 25,
+      "text": "Blue Ford F150 truck returned and parked at the garage.",
+      "follow_up": null
+    },
+    {
+      "frame_id": "F012",
+      "drone_id": "D1",
+      "time": "2026-12-10T14:35:00",
+      "zone": "storage_shed",
+      "battery": 18,
+      "altitude_m": 25,
+      "text": "Thick smoke rising behind the storage shed.",
+      "follow_up": null
+    }
+  ]
+}
