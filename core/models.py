@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
@@ -91,6 +91,14 @@ class FrameInput(BaseModel):
     altitude_m: float
     text: Optional[str] = None
     follow_up: Optional[str] = None
+
+    @field_validator("time", mode="after")
+    @classmethod
+    def _strip_timezone(cls, value: datetime) -> datetime:
+        """Remove timezone info so all stored frame timestamps remain naive ISO."""
+        if value.tzinfo is not None:
+            return value.replace(tzinfo=None)
+        return value
 
 
 class DetectedObject(BaseModel):

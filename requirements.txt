@@ -1,4 +1,4 @@
-streamlit
-google-genai
-pydantic
-pytest
+streamlit==1.68.0
+google-genai==3.9.0
+pydantic==2.14.4
+pytest==9.2.0

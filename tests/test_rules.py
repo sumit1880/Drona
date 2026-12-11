@@ -226,6 +226,27 @@ def test_r1_night_person_high_and_daytime_delivery_no_alert(tmp_path: Path) -> N
     conn.close()
 
 
+def test_r13_person_in_open_zone_at_night_medium(tmp_path: Path) -> None:
+    cfg = load_config(CONFIG_PATH)
+    conn = init_db(tmp_path / "r13.db")
+
+    res = _process_step2_frame(
+        conn,
+        FrameInput(
+            frame_id="F050",
+            drone_id="D1",
+            time="2026-12-10T23:30:00",
+            zone="driveway",
+            battery=90,
+            altitude_m=25,
+            text="A person in a black hoodie walking across the driveway.",
+        ),
+        cfg,
+    )
+    assert [(a.rule_id, a.severity) for a in res.alerts] == [("R13", "MEDIUM")]
+    conn.close()
+
+
 def test_r3_loiter_three_minutes_one_incident(tmp_path: Path) -> None:
     cfg = load_config(CONFIG_PATH)
     conn = init_db(tmp_path / "r3.db")

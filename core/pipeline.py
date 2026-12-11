@@ -12,11 +12,58 @@ from typing import Any, Optional
 from core.db import frame_exists, insert_frame
 from core.models import AppConfig, DetectedObject, FrameInput, load_config
 from core.perception import parse_keywords
-from core.rules import EvaluationResult, evaluate_rules
+from core.rules import SEVERITY_RANK, EvaluationResult, evaluate_rules
 from core.tracker import TrackedDetection, track_detections
 
 DEFAULT_SCENARIOS_PATH = Path(__file__).resolve().parent.parent / "data" / "scenarios.json"
 PARSER_LABEL = "keyword parser"
+
+
+def parse_custom_frame(
+    frame_id: str,
+    drone_id: str,
+    time_str: str,
+    zone: str,
+    battery: float,
+    altitude_m: float,
+    text: Optional[str],
+) -> tuple[Optional[FrameInput], Optional[str]]:
+    """Validate custom form inputs into a naive-timestamp FrameInput or return an error message."""
+    cleaned_id = frame_id.strip()
+    if not cleaned_id:
+        return None, "Frame ID cannot be empty."
+    cleaned_drone = drone_id.strip()
+    if not cleaned_drone:
+        return None, "Drone ID cannot be empty."
+    cleaned_time = time_str.strip()
+    if not cleaned_time:
+        return None, "Time cannot be empty. Use ISO format like 2026-12-10T12:00:00."
+    try:
+        parsed_dt = datetime.fromisoformat(cleaned_time)
+    except ValueError:
+        return None, f"Invalid time '{cleaned_time}'. Use ISO format like 2026-12-10T12:00:00."
+    if parsed_dt.tzinfo is not None:
+        parsed_dt = parsed_dt.replace(tzinfo=None)
+
+    frame = FrameInput(
+        frame_id=cleaned_id,
+        drone_id=cleaned_drone,
+        time=parsed_dt,
+        zone=zone,
+        battery=float(battery),
+        altitude_m=float(altitude_m),
+        text=text,
+    )
+    return frame, None
+
+
+def sort_alerts_critical_first(alerts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sort alert dicts by severity descending (CRITICAL first), then newest ID first."""
+    return sorted(
+        alerts,
+        key=lambda a: (SEVERITY_RANK.get(a.get("severity", "WARNING"), 0), int(a.get("id", 0))),
+        reverse=True,
+    )
 
 
 @dataclass

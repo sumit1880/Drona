@@ -464,6 +464,17 @@ def evaluate_rules(
                         frame.zone,
                     )
                 )
+            if zone_cfg.type == "open" and night:
+                # R13: Person in an open zone at night = MEDIUM.
+                candidate_rules.append(
+                    (
+                        "R13",
+                        "MEDIUM",
+                        f"Person in open zone {frame.zone} at night{unverified_tag}",
+                        td.track_id,
+                        frame.zone,
+                    )
+                )
             if zone_cfg.type == "restricted" and not silenced:
                 candidate_rules.append(
                     (

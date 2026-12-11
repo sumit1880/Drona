@@ -78,3 +78,19 @@ def test_keyword_parser_man_in_black_hoodie_nothing_unusual() -> None:
     assert [o.type for o in man] == ["person"]
     assert man[0].colour == "black"
     assert man[0].description == "black hoodie"
+
+
+def test_smoking_cigarette_no_smoke_alert() -> None:
+    assert parse_keywords("Smoking a cigarette") == []
+    objs = parse_keywords("A man smoking a cigarette near the gate")
+    assert [o.type for o in objs] == ["person"]
+
+
+def test_silver_toyota_no_duplicate_make_in_description() -> None:
+    objs = parse_keywords("Silver Toyota with plate OWN-101 entering the main gate.")
+    assert len(objs) == 1
+    assert objs[0].type == "vehicle"
+    assert objs[0].colour == "silver"
+    assert objs[0].make == "Toyota"
+    assert objs[0].description is None
+    assert objs[0].plate == "OWN-101"

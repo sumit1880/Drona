@@ -43,6 +43,17 @@ _UNCERTAINTY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SMOKING_TOBACCO_RE = re.compile(
+    r"\b(?:(?:cigarette|cigarettes|cigar|cigars|pipe|joint|vape|e-?cig(?:arette)?|tobacco)\s+smoke|"
+    r"smoking\s+(?:a\s+|an\s+|his\s+|her\s+|their\s+)?(?:cigarette|cigarettes|cigar|cigars|pipe|joint|vape|e-?cig(?:arette)?|tobacco|weed))\b",
+    re.IGNORECASE,
+)
+
+_HAZARD_TARGET_RE = re.compile(
+    r"\b(?:shed|garage|building|roof|house|car|truck|vehicle|engine|hood|wire|wires|battery|trash|bin|brush|grass|tree|fence|wood|thick|black|white|grey|gray|rising|billowing)\b",
+    re.IGNORECASE,
+)
+
 _COLOURS = (
     "black",
     "white",
@@ -249,7 +260,10 @@ def _extract_description(obj_type: str, clause: str, match_text: str) -> Optiona
         m = _VEHICLE_MODELS_RE.search(clause)
         if m:
             return m.group(1)
-        return match_text.lower()
+        lowered = match_text.lower()
+        if lowered in _MAKE_MAP or lowered == "vehicle":
+            return None
+        return lowered
     if obj_type == "animal":
         return match_text.lower()
     return None
@@ -272,6 +286,12 @@ def parse_keywords(text: Optional[str]) -> list[DetectedObject]:
             for match in pattern.finditer(cleaned_clause):
                 if _is_negated(cleaned_clause, match.start()):
                     continue
+
+                if obj_type == "smoke":
+                    if _SMOKING_TOBACCO_RE.search(cleaned_clause):
+                        continue
+                    if match.group(0).lower() == "smoking" and not _HAZARD_TARGET_RE.search(cleaned_clause):
+                        continue
 
                 # Avoid emitting "unknown" if a concrete object was matched in the same clause.
                 if obj_type == "unknown" and clause_types:

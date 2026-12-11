@@ -519,6 +519,9 @@ def _extract_search_terms(query: str) -> list[str]:
     return meaningful if meaningful else tokens
 
 
+_STRICT_TYPE_WORDS = {"person", "vehicle", "animal", "fire", "smoke"}
+
+
 def search_observations(
     conn: sqlite3.Connection,
     query: Optional[str] = None,
@@ -529,7 +532,13 @@ def search_observations(
     severity: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """Search indexed frames and detections by text query, type, zone, time range, and severity."""
-    sql = """
+    has_query = bool(query and query.strip())
+    join_clause = (
+        "INNER JOIN detections d ON d.frame_id = f.id"
+        if (has_query or obj_type)
+        else "LEFT JOIN detections d ON d.frame_id = f.id"
+    )
+    sql = f"""
         SELECT
             f.id AS frame_id,
             f.drone_id,
@@ -554,7 +563,7 @@ def search_observations(
                 WHERE a.frame_id = f.id
             ) AS alerts_summary
         FROM frames f
-        LEFT JOIN detections d ON d.frame_id = f.id
+        {join_clause}
         WHERE 1=1
     """
     params: list[Any] = []
@@ -575,21 +584,26 @@ def search_observations(
         sql += " AND EXISTS (SELECT 1 FROM alerts a WHERE a.frame_id = f.id AND a.severity = ?)"
         params.append(severity)
 
-    if query and query.strip():
+    if has_query:
+        assert query is not None
         terms = _extract_search_terms(query)
         for term in terms:
-            like = f"%{term}%"
-            sql += """
-                AND (
-                    LOWER(COALESCE(d.type, '')) LIKE ?
-                    OR LOWER(COALESCE(d.make, '')) LIKE ?
-                    OR LOWER(COALESCE(d.description, '')) LIKE ?
-                    OR LOWER(COALESCE(d.colour, '')) LIKE ?
-                    OR LOWER(COALESCE(d.plate, '')) LIKE ?
-                    OR LOWER(COALESCE(f.text, '')) LIKE ?
-                )
-            """
-            params.extend([like, like, like, like, like, like])
+            if term in _STRICT_TYPE_WORDS:
+                sql += " AND LOWER(COALESCE(d.type, '')) = ?"
+                params.append(term)
+            else:
+                like = f"%{term}%"
+                sql += """
+                    AND (
+                        LOWER(COALESCE(d.type, '')) LIKE ?
+                        OR LOWER(COALESCE(d.make, '')) LIKE ?
+                        OR LOWER(COALESCE(d.description, '')) LIKE ?
+                        OR LOWER(COALESCE(d.colour, '')) LIKE ?
+                        OR LOWER(COALESCE(d.plate, '')) LIKE ?
+                        OR LOWER(COALESCE(f.text, '')) LIKE ?
+                    )
+                """
+                params.extend([like, like, like, like, like, like])
 
     sql += " ORDER BY f.time ASC, f.id ASC, d.id ASC"
     rows = conn.execute(sql, params).fetchall()

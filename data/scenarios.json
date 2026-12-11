@@ -119,6 +119,16 @@
       "altitude_m": 25,
       "text": "Thick smoke rising behind the storage shed.",
       "follow_up": null
+    },
+    {
+      "frame_id": "F013",
+      "drone_id": "D1",
+      "time": "2026-12-10T14:37:00",
+      "zone": "storage_shed",
+      "battery": 17,
+      "altitude_m": 25,
+      "text": "Bright orange flames burning behind the storage shed.",
+      "follow_up": null
     }
   ]
 }

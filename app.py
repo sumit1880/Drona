@@ -22,8 +22,10 @@ from core.pipeline import (
     PARSER_LABEL,
     FrameResult,
     load_scenario_frames,
+    parse_custom_frame,
     process_frame,
     run_scenario,
+    sort_alerts_critical_first,
 )
 from core.rules import get_blind_spots
 
@@ -95,6 +97,23 @@ def main() -> None:
         )
 
         with tab_monitor:
+            st.subheader("Alerts (CRITICAL first)")
+            ordered_alerts = sort_alerts_critical_first(alerts)
+            if not ordered_alerts:
+                st.success("No alerts.")
+            else:
+                for al in ordered_alerts:
+                    line = (
+                        f"**{al['severity']}** | `{al['rule_id']}` @ `{al['frame_id']}` "
+                        f"({al['created_at']}): {al['message']}"
+                    )
+                    if al["severity"] == "CRITICAL":
+                        st.error(line)
+                    elif al["severity"] in ("HIGH", "MEDIUM"):
+                        st.warning(line)
+                    else:
+                        st.info(line)
+
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Indexed Frames", len(frames))
             c2.metric(
@@ -154,18 +173,21 @@ def main() -> None:
                     submitted = st.form_submit_button("Submit Frame")
 
                 if submitted:
-                    custom_frame = FrameInput(
-                        frame_id=fid.strip(),
-                        drone_id=did.strip(),
-                        time=datetime.fromisoformat(ts.strip()),
+                    custom_frame, err = parse_custom_frame(
+                        frame_id=fid,
+                        drone_id=did,
+                        time_str=ts,
                         zone=zone,
                         battery=float(battery),
                         altitude_m=float(altitude),
                         text=text,
                     )
-                    res = process_frame(conn, custom_frame, cfg)
-                    _record_logs([res])
-                    st.rerun()
+                    if err or custom_frame is None:
+                        st.error(err or "Invalid frame input.")
+                    else:
+                        res = process_frame(conn, custom_frame, cfg)
+                        _record_logs([res])
+                        st.rerun()
 
             st.subheader(f"Event Logs ({PARSER_LABEL})")
             logs = st.session_state.get("event_logs", [])
