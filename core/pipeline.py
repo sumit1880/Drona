@@ -9,9 +9,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from core.analyst import explain_incident
 from core.db import frame_exists, insert_frame
-from core.models import AppConfig, DetectedObject, FrameInput, load_config
-from core.perception import parse_keywords
+from core.models import AnalysisRecord, AppConfig, DetectedObject, FrameInput, load_config
+from core.perception import DEFAULT_CACHE_PATH, parse_keywords, perceive_batch, perceive_frame
 from core.rules import SEVERITY_RANK, EvaluationResult, evaluate_rules
 from core.tracker import TrackedDetection, track_detections
 
@@ -73,8 +74,10 @@ class FrameResult:
     frame: FrameInput
     ignored_duplicate: bool = False
     parser_label: str = PARSER_LABEL
+    ai_unavailable: bool = False
     detections: list[TrackedDetection] = field(default_factory=list)
     evaluation: EvaluationResult = field(default_factory=EvaluationResult)
+    analyses: list[AnalysisRecord] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
 
 
@@ -123,8 +126,15 @@ def process_frame(
     conn: sqlite3.Connection,
     raw_frame: FrameInput | dict[str, Any],
     cfg: Optional[AppConfig] = None,
+    *,
+    use_ai: bool = True,
+    run_analyst: bool = True,
+    api_key: Optional[str] = None,
+    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    perception_client: Any = None,
+    analyst_client: Any = None,
 ) -> FrameResult:
-    """Run Steps 1-4 (validate, parse, track, rules) for a single frame."""
+    """Run validate -> perceive -> track -> rules -> analyst explain for a single frame."""
     config = cfg or load_config()
     frame = (
         raw_frame
@@ -153,15 +163,47 @@ def process_frame(
         follow_up_of=frame.follow_up,
     )
 
-    # Step 2: Perceive (Step 3 uses deterministic keyword parser only; no Gemini yet).
-    objs = parse_keywords(frame.text)
-    parsed = [(obj, "keyword") for obj in objs]
+    # Step 2: Perceive (Gemini + cache + safety net, or keyword fallback).
+    if use_ai:
+        perc = perceive_frame(
+            frame.text,
+            config,
+            api_key=api_key,
+            cache_path=cache_path,
+            client=perception_client,
+        )
+        parsed = perc.detections
+        parser_label = perc.parser_label
+        ai_unavailable = perc.ai_unavailable
+    else:
+        objs = parse_keywords(frame.text)
+        parsed = [(obj, "keyword") for obj in objs]
+        parser_label = PARSER_LABEL
+        ai_unavailable = False
 
     # Step 3: Track.
     tracked = track_detections(conn, frame, parsed, config)
 
-    # Step 4: Rules.
+    # Step 4: Rules (alerts are saved to SQLite BEFORE analyst is called).
     evaluation = evaluate_rules(conn, frame, tracked, config)
+
+    # Step 6: Analyst explains newly opened or escalated incidents.
+    analyses: list[AnalysisRecord] = []
+    if run_analyst:
+        explain_ids: list[int] = []
+        for inc_id in evaluation.incidents_opened + evaluation.incidents_escalated:
+            if inc_id not in explain_ids:
+                explain_ids.append(inc_id)
+        for inc_id in explain_ids:
+            analyses.append(
+                explain_incident(
+                    conn,
+                    inc_id,
+                    config,
+                    api_key=api_key,
+                    client=analyst_client,
+                )
+            )
 
     # Build event logs.
     time_str = frame.time.strftime("%H:%M")
@@ -173,9 +215,11 @@ def process_frame(
     return FrameResult(
         frame=frame,
         ignored_duplicate=False,
-        parser_label=PARSER_LABEL,
+        parser_label=parser_label,
+        ai_unavailable=ai_unavailable,
         detections=tracked,
         evaluation=evaluation,
+        analyses=analyses,
         logs=logs,
     )
 
@@ -194,7 +238,40 @@ def run_scenario(
     conn: sqlite3.Connection,
     frames: list[FrameInput | dict[str, Any]],
     cfg: Optional[AppConfig] = None,
+    *,
+    use_ai: bool = True,
+    run_analyst: bool = True,
+    batch_cache: bool = True,
+    api_key: Optional[str] = None,
+    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    perception_client: Any = None,
+    analyst_client: Any = None,
 ) -> list[FrameResult]:
-    """Process a sequence of frames in order."""
+    """Process a sequence of frames in order, optionally batch-caching uncached frames first."""
     config = cfg or load_config()
-    return [process_frame(conn, frame, config) for frame in frames]
+    validated = [
+        f if isinstance(f, FrameInput) else FrameInput.model_validate(f)
+        for f in frames
+    ]
+    if use_ai and batch_cache:
+        perceive_batch(
+            validated,
+            config,
+            api_key=api_key,
+            cache_path=cache_path,
+            client=perception_client,
+        )
+    return [
+        process_frame(
+            conn,
+            frame,
+            config,
+            use_ai=use_ai,
+            run_analyst=run_analyst,
+            api_key=api_key,
+            cache_path=cache_path,
+            perception_client=perception_client,
+            analyst_client=analyst_client,
+        )
+        for frame in validated
+    ]

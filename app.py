@@ -1,4 +1,4 @@
-"""Streamlit dashboard for the Drone Security Analyst Agent (Step 3: keyword parser)."""
+"""Streamlit dashboard for the Drone Security Analyst Agent."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from pathlib import Path
 
 import streamlit as st
 
+from core.analyst import ask_analyst, summarise_session
 from core.db import (
     init_db,
     list_alerts,
+    list_analyses,
     list_frames,
     list_incidents,
     list_tracks,
@@ -18,6 +20,7 @@ from core.db import (
     update_incident_status,
 )
 from core.models import FrameInput, load_config
+from core.perception import get_gemini_api_key
 from core.pipeline import (
     PARSER_LABEL,
     FrameResult,
@@ -39,6 +42,8 @@ def _record_logs(results: list[FrameResult]) -> None:
     for res in results:
         if res.ignored_duplicate:
             continue
+        st.session_state["last_parser_label"] = res.parser_label
+        st.session_state["ai_unavailable"] = res.ai_unavailable
         for line in res.logs:
             st.session_state["event_logs"].append(
                 {
@@ -56,16 +61,23 @@ def _init_session(*, load_demo: bool) -> None:
     conn = init_db(db_path)
     cfg = load_config()
     demo_frames = load_scenario_frames("demo")
+    api_key = get_gemini_api_key()
 
     st.session_state["db_path"] = db_path
     st.session_state["event_logs"] = []
     st.session_state["demo_frames"] = demo_frames
     st.session_state["demo_index"] = 0
+    st.session_state["ask_history"] = []
+    st.session_state["last_parser_label"] = PARSER_LABEL
+    st.session_state["ai_unavailable"] = False
+    st.session_state["session_summary"] = None
 
     if load_demo:
-        results = run_scenario(conn, demo_frames, cfg)
+        results = run_scenario(conn, demo_frames, cfg, api_key=api_key)
         _record_logs(results)
         st.session_state["demo_index"] = len(demo_frames)
+        summary = summarise_session(conn, cfg, api_key=api_key)
+        st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
 
     conn.close()
 
@@ -73,12 +85,16 @@ def _init_session(*, load_demo: bool) -> None:
 def main() -> None:
     st.set_page_config(page_title="Drona — Drone Security Analyst", layout="wide")
     cfg = load_config()
+    api_key = get_gemini_api_key()
 
     if "db_path" not in st.session_state:
         _init_session(load_demo=True)
 
     st.title("Drona — Drone Security Analyst")
-    st.caption(f"Perception mode: **{PARSER_LABEL}** (no Gemini yet)")
+    active_label = st.session_state.get("last_parser_label", PARSER_LABEL)
+    st.caption(f"Model: `{cfg.model}` | Perception mode: **{active_label}**")
+    if st.session_state.get("ai_unavailable"):
+        st.warning("AI unavailable — running with deterministic keyword parser and template analyst.")
 
     conn = init_db(st.session_state["db_path"])
     try:
@@ -131,15 +147,19 @@ def main() -> None:
 
             b1, b2, b3, b4 = st.columns(4)
             if b1.button("Next Frame", disabled=(demo_idx >= len(demo_frames))):
-                res = process_frame(conn, demo_frames[demo_idx], cfg)
+                res = process_frame(conn, demo_frames[demo_idx], cfg, api_key=api_key)
                 _record_logs([res])
                 st.session_state["demo_index"] = demo_idx + 1
+                summary = summarise_session(conn, cfg, api_key=api_key)
+                st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
                 st.rerun()
 
             if b2.button("Play Remaining Demo", disabled=(demo_idx >= len(demo_frames))):
-                results = run_scenario(conn, demo_frames[demo_idx:], cfg)
+                results = run_scenario(conn, demo_frames[demo_idx:], cfg, api_key=api_key)
                 _record_logs(results)
                 st.session_state["demo_index"] = len(demo_frames)
+                summary = summarise_session(conn, cfg, api_key=api_key)
+                st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
                 st.rerun()
 
             if b3.button("Reload Demo (Fresh DB)"):
@@ -185,11 +205,21 @@ def main() -> None:
                     if err or custom_frame is None:
                         st.error(err or "Invalid frame input.")
                     else:
-                        res = process_frame(conn, custom_frame, cfg)
+                        res = process_frame(conn, custom_frame, cfg, api_key=api_key)
                         _record_logs([res])
+                        summary = summarise_session(conn, cfg, api_key=api_key)
+                        st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
                         st.rerun()
 
-            st.subheader(f"Event Logs ({PARSER_LABEL})")
+            st.subheader("Session Summary")
+            if st.session_state.get("session_summary"):
+                st.info(st.session_state["session_summary"])
+            elif st.button("Generate Summary"):
+                summary = summarise_session(conn, cfg, api_key=api_key)
+                st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
+                st.rerun()
+
+            st.subheader(f"Event Logs ({active_label})")
             logs = st.session_state.get("event_logs", [])
             if logs:
                 for entry in reversed(logs):
@@ -235,7 +265,14 @@ def main() -> None:
                     for al in inc_alerts:
                         st.warning(
                             f"**{al['rule_id']}** ({al['severity']}) @ `{al['frame_id']}`: "
-                            f"{al['message']} [{PARSER_LABEL}]"
+                            f"{al['message']}"
+                        )
+                    analyses = list_analyses(conn, incident_id=int(inc["id"]), kind="explain")
+                    if analyses:
+                        latest_analysis = analyses[-1]
+                        st.info(
+                            f"**Analyst ({latest_analysis['model']}):** {latest_analysis['text']}\n\n"
+                            f"**Recommendation:** {latest_analysis['recommendation'] or 'n/a'}"
                         )
                     ac1, ac2 = st.columns(2)
                     if ac1.button("Acknowledge", key=f"ack_{inc['id']}", disabled=(inc["status"] != "open")):
@@ -246,7 +283,7 @@ def main() -> None:
                         st.rerun()
 
         with tab_search:
-            st.subheader(f"Search & History ({PARSER_LABEL})")
+            st.subheader(f"Search & History ({active_label})")
             sc1, sc2, sc3, sc4 = st.columns(4)
             query_text = sc1.text_input(
                 "Search text",
@@ -278,7 +315,7 @@ def main() -> None:
                 end=end_filter.strip() or None,
                 severity=sev_filter or None,
             )
-            st.write(f"Found **{len(matches)}** matching row(s) (`{PARSER_LABEL}`).")
+            st.write(f"Found **{len(matches)}** matching row(s) (`{active_label}`).")
             st.dataframe(matches, use_container_width=True, hide_index=True)
 
             st.subheader("Tracked Objects & Visits")
@@ -286,11 +323,19 @@ def main() -> None:
 
         with tab_ask:
             st.subheader("Ask Analyst")
-            st.info(
-                f"Currently running in **{PARSER_LABEL}** mode (no Gemini yet). "
-                "Natural-language Analyst Q&A will be added in Step 5; use **Search & History** "
-                "to run queries like 'Show all truck events'."
-            )
+            for msg in st.session_state.get("ask_history", []):
+                with st.chat_message(msg["role"]):
+                    st.write(msg["content"])
+
+            question = st.chat_input("Ask about observations, alerts, or visits (e.g. When was the blue truck seen?)")
+            if question:
+                history = list(st.session_state.get("ask_history", []))
+                res = ask_analyst(conn, question, history=history, cfg=cfg, api_key=api_key)
+                st.session_state["ask_history"].append({"role": "user", "content": question})
+                st.session_state["ask_history"].append(
+                    {"role": "assistant", "content": f"{res.answer}\n\n_({res.model})_"}
+                )
+                st.rerun()
     finally:
         conn.close()
 

@@ -5,8 +5,18 @@ from __future__ import annotations
 from importlib.metadata import version
 from pathlib import Path
 
-from core.db import init_db, list_alerts, list_frames, list_incidents, list_tracks, search_observations
+from core.analyst import ask_analyst, explain_incident, summarise_session
+from core.db import (
+    init_db,
+    list_alerts,
+    list_analyses,
+    list_frames,
+    list_incidents,
+    list_tracks,
+    search_observations,
+)
 from core.models import FrameInput, load_config
+from core.perception import perceive_batch, perceive_frame
 from core.pipeline import (
     PARSER_LABEL,
     load_scenario_frames,
@@ -25,7 +35,7 @@ def test_demo_scenario_end_to_end(tmp_path: Path) -> None:
     conn = init_db(tmp_path / "demo.db")
     demo_frames = load_scenario_frames("demo", SCENARIOS_PATH)
 
-    results = run_scenario(conn, demo_frames, cfg)
+    results = run_scenario(conn, demo_frames, cfg, use_ai=False, run_analyst=False)
     assert len(results) == len(demo_frames)
     assert all(r.parser_label == PARSER_LABEL for r in results)
 
@@ -289,3 +299,167 @@ def test_requirements_pinned_to_installed_versions() -> None:
         assert "==" in line
         pkg, pinned = line.split("==", 1)
         assert version(pkg) == pinned
+
+
+class _FakeResponse:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _FakeModels:
+    def __init__(self, handler) -> None:
+        self._handler = handler
+        self.calls: list[dict] = []
+
+    def generate_content(self, **kwargs):
+        self.calls.append(kwargs)
+        return self._handler(kwargs)
+
+
+class _FakeClient:
+    def __init__(self, handler) -> None:
+        self.models = _FakeModels(handler)
+
+
+def test_pipeline_with_batch_cache_and_analyst(tmp_path: Path) -> None:
+    import json
+
+    cfg = load_config(CONFIG_PATH)
+    conn = init_db(tmp_path / "ai_pipe.db")
+    cache_path = tmp_path / "ai_cache.json"
+    demo_frames = load_scenario_frames("demo", SCENARIOS_PATH)
+
+    def perc_handler(kwargs):
+        # Single batch request returning objects for demo frames.
+        items = []
+        for f in demo_frames:
+            if f.frame_id in ("F001", "F002", "F003"):
+                objs = [{"type": "person", "colour": "black", "description": "black hoodie", "certainty": "clear"}]
+            elif f.frame_id == "F006":
+                objs = [{"type": "vehicle", "colour": "silver", "make": "Toyota", "plate": "OWN-101", "certainty": "clear"}]
+            elif f.frame_id == "F008":
+                objs = [{"type": "person", "colour": "green", "description": "green vest", "certainty": "clear"}]
+            elif f.frame_id in ("F009", "F011"):
+                objs = [{"type": "vehicle", "colour": "blue", "make": "Ford", "description": "F150", "certainty": "clear"}]
+            elif f.frame_id == "F012":
+                objs = [{"type": "smoke", "certainty": "clear"}]
+            elif f.frame_id == "F013":
+                objs = [{"type": "fire", "certainty": "clear"}]
+            else:
+                objs = []
+            items.append({"frame_id": f.frame_id, "objects": objs})
+        return _FakeResponse(json.dumps({"items": items}))
+
+    perc_client = _FakeClient(perc_handler)
+
+    def analyst_handler(kwargs):
+        cfg_arg = kwargs["config"]
+        if getattr(cfg_arg, "response_schema", None) is not None:
+            return _FakeResponse(
+                json.dumps(
+                    {
+                        "explanation": "Security event observed in protected zone.",
+                        "recommendation": "Dispatch security to verify.",
+                    }
+                )
+            )
+        if getattr(cfg_arg, "tools", None):
+            # Invoke read-only tool to verify tool wiring and cite frame IDs.
+            tools_by_name = {fn.__name__: fn for fn in cfg_arg.tools}
+            rows = tools_by_name["search_observations"](type="vehicle")
+            fids = ", ".join(r["frame_id"] for r in rows)
+            return _FakeResponse(f"Vehicles were observed in frames: {fids}.")
+        return _FakeResponse("Processed 13 frames with night loitering and a storage_shed fire (F001, F013).")
+
+    analyst_client = _FakeClient(analyst_handler)
+
+    results = run_scenario(
+        conn,
+        demo_frames,
+        cfg,
+        use_ai=True,
+        run_analyst=True,
+        batch_cache=True,
+        cache_path=cache_path,
+        perception_client=perc_client,
+        analyst_client=analyst_client,
+    )
+
+    # Batch perception made exactly 1 Gemini call; every frame hit cache + safety net.
+    assert len(perc_client.models.calls) == 1
+    assert cache_path.exists()
+    assert all(r.parser_label == "cache + safety net" for r in results)
+
+    # Explain called on incident open and escalation, not on every frame.
+    explain_rows = list_analyses(conn, kind="explain")
+    assert len(explain_rows) >= 4
+    assert all(r["model"] == cfg.model for r in explain_rows)
+
+    # Ask with follow-up history.
+    ask1 = ask_analyst(conn, "What vehicles were seen?", cfg=cfg, client=analyst_client)
+    assert "F009" in ask1.answer
+    assert "search_observations" in ask1.tool_calls_used
+    ask2 = ask_analyst(
+        conn,
+        "And which was the second visit?",
+        history=[
+            {"role": "user", "content": "What vehicles were seen?"},
+            {"role": "assistant", "content": ask1.answer},
+        ],
+        cfg=cfg,
+        client=analyst_client,
+    )
+    assert ask2.model == cfg.model
+    assert len(list_analyses(conn, kind="ask")) == 2
+
+    # One-line summary.
+    summary = summarise_session(conn, cfg=cfg, client=analyst_client)
+    assert summary.model == cfg.model
+    assert "\n" not in summary.text
+    assert len(list_analyses(conn, kind="summary")) == 1
+    conn.close()
+
+
+def test_ai_failure_still_alerts_and_uses_template_analyst(tmp_path: Path) -> None:
+    cfg = load_config(CONFIG_PATH)
+    conn = init_db(tmp_path / "ai_fail.db")
+
+    def failing_handler(_kwargs):
+        raise TimeoutError("Gemini timed out after 8s")
+
+    failing_client = _FakeClient(failing_handler)
+
+    res = process_frame(
+        conn,
+        FrameInput(
+            frame_id="E001",
+            drone_id="D1",
+            time="2026-12-10T02:00:00",
+            zone="main_gate",
+            battery=80,
+            altitude_m=30,
+            text="A person in a black hoodie standing at the gate.",
+        ),
+        cfg,
+        use_ai=True,
+        run_analyst=True,
+        cache_path=tmp_path / "empty_cache.json",
+        perception_client=failing_client,
+        analyst_client=failing_client,
+    )
+    assert res.ai_unavailable is True
+    assert "AI unavailable" in res.parser_label
+    assert [(a.rule_id, a.severity) for a in res.evaluation.alerts] == [("R1", "HIGH")]
+
+    explain_rows = list_analyses(conn, kind="explain")
+    assert len(explain_rows) == 1
+    assert explain_rows[0]["model"] == "template"
+    assert "template" in explain_rows[0]["recommendation"].lower()
+
+    ask_res = ask_analyst(conn, "Any alerts?", cfg=cfg, client=failing_client)
+    assert ask_res.model == "template"
+    assert "E001" in ask_res.answer
+
+    summary_res = summarise_session(conn, cfg=cfg, client=failing_client)
+    assert summary_res.model == "template"
+    conn.close()

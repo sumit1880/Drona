@@ -608,3 +608,87 @@ def search_observations(
     sql += " ORDER BY f.time ASC, f.id ASC, d.id ASC"
     rows = conn.execute(sql, params).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_incident(conn: sqlite3.Connection, incident_id: int) -> Optional[dict[str, Any]]:
+    """Return a single incident row by ID, or None."""
+    row = conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def list_analyses(
+    conn: sqlite3.Connection,
+    incident_id: Optional[int] = None,
+    kind: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Return saved analyst outputs, optionally filtered by incident_id and/or kind."""
+    sql = "SELECT * FROM analyses WHERE 1=1"
+    params: list[Any] = []
+    if incident_id is not None:
+        sql += " AND incident_id = ?"
+        params.append(incident_id)
+    if kind is not None:
+        sql += " AND kind = ?"
+        params.append(kind)
+    sql += " ORDER BY id ASC"
+    rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_alerts(
+    conn: sqlite3.Connection,
+    severity: Optional[str] = None,
+    since: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Return alerts joined with incident zone/status, optionally filtered by severity and timestamp."""
+    sql = """
+        SELECT
+            a.id,
+            a.incident_id,
+            a.rule_id,
+            a.frame_id,
+            a.severity,
+            a.message,
+            a.created_at,
+            i.zone,
+            i.status AS incident_status,
+            i.track_id
+        FROM alerts a
+        JOIN incidents i ON i.id = a.incident_id
+        WHERE 1=1
+    """
+    params: list[Any] = []
+    if severity:
+        sql += " AND UPPER(a.severity) = UPPER(?)"
+        params.append(severity)
+    if since:
+        sql += " AND a.created_at >= ?"
+        params.append(since)
+    sql += " ORDER BY a.created_at ASC, a.id ASC"
+    rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_visits(
+    conn: sqlite3.Connection,
+    obj_type: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Return tracked object visits along with associated frame IDs."""
+    sql = """
+        SELECT
+            t.*,
+            (
+                SELECT GROUP_CONCAT(d.frame_id, ', ')
+                FROM detections d
+                WHERE d.track_id = t.id
+            ) AS frame_ids
+        FROM tracks t
+        WHERE 1=1
+    """
+    params: list[Any] = []
+    if obj_type:
+        sql += " AND LOWER(t.type) = LOWER(?)"
+        params.append(obj_type)
+    sql += " ORDER BY t.last_seen DESC, t.id DESC"
+    rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
