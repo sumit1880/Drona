@@ -608,6 +608,19 @@ def test_second_look_one_per_incident_and_eval_three_modes(tmp_path: Path) -> No
     assert s01_net.passed is True
 
 
+def test_app_clears_stale_core_modules(monkeypatch) -> None:
+    import sys
+    import types
+    import app as app_mod
+
+    fake_db = types.ModuleType("core.db")
+    monkeypatch.setitem(sys.modules, "core.db", fake_db)
+    app_mod._clear_stale_core_modules()
+    assert "core.db" not in sys.modules
+    import core.db
+    assert hasattr(core.db, "get_incident")
+
+
 def test_ai_failure_still_alerts_and_uses_template_analyst(tmp_path: Path) -> None:
     cfg = load_config(CONFIG_PATH)
     conn = init_db(tmp_path / "ai_fail.db")

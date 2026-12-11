@@ -2,11 +2,44 @@
 
 from __future__ import annotations
 
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
+
+_APP_ROOT = str(Path(__file__).resolve().parent)
+if _APP_ROOT not in sys.path:
+    sys.path.insert(0, _APP_ROOT)
+
+
+def _clear_stale_core_modules() -> None:
+    """Drop stale or shadowed core modules (e.g. after Streamlit Cloud hot git-pull)."""
+    core_pkg = sys.modules.get("core")
+    wrong_root = core_pkg is not None and _APP_ROOT not in (getattr(core_pkg, "__file__", "") or "")
+    if wrong_root:
+        for mod_name in list(sys.modules):
+            if mod_name == "core" or mod_name.startswith("core."):
+                sys.modules.pop(mod_name, None)
+        return
+
+    checks = {
+        "core.models": lambda m: hasattr(m, "FrameInput") and "follow_up_of" in getattr(m.FrameInput, "model_fields", {}),
+        "core.db": lambda m: hasattr(m, "get_incident") and hasattr(m, "has_follow_up_frame"),
+        "core.perception": lambda m: hasattr(m, "perceive_frame") and hasattr(m, "sanitize_ai_error"),
+        "core.rules": lambda m: hasattr(m, "evaluate_rules"),
+        "core.tracker": lambda m: hasattr(m, "track_detections"),
+        "core.analyst": lambda m: hasattr(m, "explain_incident"),
+        "core.pipeline": lambda m: hasattr(m, "submit_second_look") and hasattr(m, "partition_monitor_alerts"),
+    }
+    for mod_name, is_fresh in checks.items():
+        mod = sys.modules.get(mod_name)
+        if mod is not None and not is_fresh(mod):
+            sys.modules.pop(mod_name, None)
+
+
+_clear_stale_core_modules()
 
 from core.analyst import ask_analyst, summarise_session
 from core.db import (
