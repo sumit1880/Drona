@@ -67,6 +67,16 @@ def sort_alerts_critical_first(alerts: list[dict[str, Any]]) -> list[dict[str, A
     )
 
 
+def partition_monitor_alerts(
+    alerts: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Split sorted alerts into (CRITICAL/HIGH/MEDIUM priority alerts, WARNING alerts)."""
+    ordered = sort_alerts_critical_first(alerts)
+    priority = [a for a in ordered if a.get("severity") in ("CRITICAL", "HIGH", "MEDIUM")]
+    warnings = [a for a in ordered if a.get("severity") == "WARNING"]
+    return priority, warnings
+
+
 @dataclass
 class FrameResult:
     """Output of processing a single drone frame through the pipeline."""
@@ -75,6 +85,7 @@ class FrameResult:
     ignored_duplicate: bool = False
     parser_label: str = PARSER_LABEL
     ai_unavailable: bool = False
+    ai_error: Optional[str] = None
     detections: list[TrackedDetection] = field(default_factory=list)
     evaluation: EvaluationResult = field(default_factory=EvaluationResult)
     analyses: list[AnalysisRecord] = field(default_factory=list)
@@ -91,10 +102,16 @@ def _ordinal(n: int) -> str:
 
 def _object_label(obj: DetectedObject) -> str:
     if obj.type == "vehicle":
+        desc = obj.description
+        if desc and (
+            (obj.make and obj.make.lower() in desc.lower())
+            or (obj.colour and obj.colour.lower() in desc.lower())
+        ):
+            return desc
         parts = [
             obj.colour.capitalize() if obj.colour else None,
             obj.make,
-            obj.description,
+            desc,
         ]
         label = " ".join(p for p in parts if p)
         return label if label else "Vehicle"
@@ -130,12 +147,13 @@ def process_frame(
     use_ai: bool = True,
     run_analyst: bool = True,
     api_key: Optional[str] = None,
-    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    cache_path: Optional[str | Path] = None,
     perception_client: Any = None,
     analyst_client: Any = None,
 ) -> FrameResult:
     """Run validate -> perceive -> track -> rules -> analyst explain for a single frame."""
     config = cfg or load_config()
+    active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
     frame = (
         raw_frame
         if isinstance(raw_frame, FrameInput)
@@ -164,17 +182,19 @@ def process_frame(
     )
 
     # Step 2: Perceive (Gemini + cache + safety net, or keyword fallback).
+    ai_error: Optional[str] = None
     if use_ai:
         perc = perceive_frame(
             frame.text,
             config,
             api_key=api_key,
-            cache_path=cache_path,
+            cache_path=active_cache_path,
             client=perception_client,
         )
         parsed = perc.detections
         parser_label = perc.parser_label
         ai_unavailable = perc.ai_unavailable
+        ai_error = perc.ai_error
     else:
         objs = parse_keywords(frame.text)
         parsed = [(obj, "keyword") for obj in objs]
@@ -189,6 +209,7 @@ def process_frame(
 
     # Step 6: Analyst explains newly opened or escalated incidents.
     analyses: list[AnalysisRecord] = []
+    analyst_errors: list[str] = []
     if run_analyst:
         explain_ids: list[int] = []
         for inc_id in evaluation.incidents_opened + evaluation.incidents_escalated:
@@ -201,9 +222,13 @@ def process_frame(
                     inc_id,
                     config,
                     api_key=api_key,
+                    cache_path=active_cache_path,
                     client=analyst_client,
+                    error_out=analyst_errors,
                 )
             )
+    if not ai_error and analyst_errors:
+        ai_error = analyst_errors[0]
 
     # Build event logs.
     time_str = frame.time.strftime("%H:%M")
@@ -217,6 +242,7 @@ def process_frame(
         ignored_duplicate=False,
         parser_label=parser_label,
         ai_unavailable=ai_unavailable,
+        ai_error=ai_error,
         detections=tracked,
         evaluation=evaluation,
         analyses=analyses,
@@ -243,25 +269,27 @@ def run_scenario(
     run_analyst: bool = True,
     batch_cache: bool = True,
     api_key: Optional[str] = None,
-    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    cache_path: Optional[str | Path] = None,
     perception_client: Any = None,
     analyst_client: Any = None,
 ) -> list[FrameResult]:
     """Process a sequence of frames in order, optionally batch-caching uncached frames first."""
     config = cfg or load_config()
+    active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
     validated = [
         f if isinstance(f, FrameInput) else FrameInput.model_validate(f)
         for f in frames
     ]
+    batch_err: Optional[str] = None
     if use_ai and batch_cache:
-        perceive_batch(
+        _, batch_err = perceive_batch(
             validated,
             config,
             api_key=api_key,
-            cache_path=cache_path,
+            cache_path=active_cache_path,
             client=perception_client,
         )
-    return [
+    results = [
         process_frame(
             conn,
             frame,
@@ -269,9 +297,14 @@ def run_scenario(
             use_ai=use_ai,
             run_analyst=run_analyst,
             api_key=api_key,
-            cache_path=cache_path,
+            cache_path=active_cache_path,
             perception_client=perception_client,
             analyst_client=analyst_client,
         )
         for frame in validated
     ]
+    if batch_err:
+        for res in results:
+            if res.ai_unavailable and not res.ai_error:
+                res.ai_error = batch_err
+    return results

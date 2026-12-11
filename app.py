@@ -26,9 +26,9 @@ from core.pipeline import (
     FrameResult,
     load_scenario_frames,
     parse_custom_frame,
+    partition_monitor_alerts,
     process_frame,
     run_scenario,
-    sort_alerts_critical_first,
 )
 from core.rules import get_blind_spots
 
@@ -44,6 +44,10 @@ def _record_logs(results: list[FrameResult]) -> None:
             continue
         st.session_state["last_parser_label"] = res.parser_label
         st.session_state["ai_unavailable"] = res.ai_unavailable
+        if res.ai_error:
+            st.session_state["ai_error"] = res.ai_error
+        elif not res.ai_unavailable:
+            st.session_state["ai_error"] = None
         for line in res.logs:
             st.session_state["event_logs"].append(
                 {
@@ -70,13 +74,18 @@ def _init_session(*, load_demo: bool) -> None:
     st.session_state["ask_history"] = []
     st.session_state["last_parser_label"] = PARSER_LABEL
     st.session_state["ai_unavailable"] = False
+    st.session_state["ai_error"] = None
     st.session_state["session_summary"] = None
 
     if load_demo:
         results = run_scenario(conn, demo_frames, cfg, api_key=api_key)
         _record_logs(results)
         st.session_state["demo_index"] = len(demo_frames)
-        summary = summarise_session(conn, cfg, api_key=api_key)
+        sum_errors: list[str] = []
+        summary = summarise_session(conn, cfg, api_key=api_key, error_out=sum_errors)
+        if sum_errors and not st.session_state.get("ai_error"):
+            st.session_state["ai_error"] = sum_errors[0]
+            st.session_state["ai_unavailable"] = True
         st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
 
     conn.close()
@@ -94,7 +103,13 @@ def main() -> None:
     active_label = st.session_state.get("last_parser_label", PARSER_LABEL)
     st.caption(f"Model: `{cfg.model}` | Perception mode: **{active_label}**")
     if st.session_state.get("ai_unavailable"):
-        st.warning("AI unavailable — running with deterministic keyword parser and template analyst.")
+        reason = st.session_state.get("ai_error")
+        msg = (
+            f"AI unavailable ({reason}) — running with deterministic keyword parser and template analyst."
+            if reason
+            else "AI unavailable — running with deterministic keyword parser and template analyst."
+        )
+        st.warning(msg)
 
     conn = init_db(st.session_state["db_path"])
     try:
@@ -113,22 +128,28 @@ def main() -> None:
         )
 
         with tab_monitor:
-            st.subheader("Alerts (CRITICAL first)")
-            ordered_alerts = sort_alerts_critical_first(alerts)
-            if not ordered_alerts:
-                st.success("No alerts.")
+            st.subheader("Alerts (CRITICAL, HIGH, MEDIUM)")
+            priority_alerts, warning_alerts = partition_monitor_alerts(alerts)
+            if not priority_alerts:
+                st.success("No CRITICAL, HIGH, or MEDIUM alerts.")
             else:
-                for al in ordered_alerts:
+                for al in priority_alerts:
                     line = (
                         f"**{al['severity']}** | `{al['rule_id']}` @ `{al['frame_id']}` "
                         f"({al['created_at']}): {al['message']}"
                     )
                     if al["severity"] == "CRITICAL":
                         st.error(line)
-                    elif al["severity"] in ("HIGH", "MEDIUM"):
-                        st.warning(line)
                     else:
-                        st.info(line)
+                        st.warning(line)
+
+            if warning_alerts:
+                with st.expander(f"Warnings ({len(warning_alerts)})", expanded=False):
+                    for al in warning_alerts:
+                        st.info(
+                            f"**{al['severity']}** | `{al['rule_id']}` @ `{al['frame_id']}` "
+                            f"({al['created_at']}): {al['message']}"
+                        )
 
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Indexed Frames", len(frames))
@@ -331,6 +352,9 @@ def main() -> None:
             if question:
                 history = list(st.session_state.get("ask_history", []))
                 res = ask_analyst(conn, question, history=history, cfg=cfg, api_key=api_key)
+                if res.ai_error:
+                    st.session_state["ai_unavailable"] = True
+                    st.session_state["ai_error"] = res.ai_error
                 st.session_state["ask_history"].append({"role": "user", "content": question})
                 st.session_state["ask_history"].append(
                     {"role": "assistant", "content": f"{res.answer}\n\n_({res.model})_"}

@@ -26,7 +26,7 @@
     "end": 6
   },
   "thresholds": {
-    "gemini_timeout_s": 8,
+    "gemini_timeout_s": 20,
     "person_reid_window_s": 120,
     "visit_gap_s": 600,
     "dwell_gap_s": 120,

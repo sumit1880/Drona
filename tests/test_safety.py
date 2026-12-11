@@ -5,7 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from core.models import DetectedObject, load_config
-from core.perception import apply_safety_net, get_gemini_api_key, parse_keywords, perceive_frame
+from core.perception import (
+    apply_safety_net,
+    get_gemini_api_key,
+    parse_keywords,
+    perceive_frame,
+    sanitize_ai_error,
+)
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.json"
 
@@ -160,3 +166,33 @@ def test_get_gemini_api_key_reads_st_secrets(monkeypatch) -> None:
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setattr(st, "secrets", {"GEMINI_API_KEY": "test-secret-from-st"})
     assert get_gemini_api_key() == "test-secret-from-st"
+
+
+def test_ai_error_sanitizes_and_logs_without_exposing_key(caplog, tmp_path: Path) -> None:
+    cfg = load_config(CONFIG_PATH)
+    secret = "AIzaSySecretTestKey1234567890"
+    err = RuntimeError(f"403 Forbidden for url https://example.com?key={secret}")
+    sanitized = sanitize_ai_error(err, api_key=secret)
+    assert secret not in sanitized
+    assert "[REDACTED]" in sanitized
+
+    with caplog.at_level("WARNING", logger="drona.ai"):
+        res = perceive_frame(
+            "A person at the gate.",
+            cfg,
+            api_key=secret,
+            cache_path=tmp_path / "c.json",
+            client=_FakeClient(err),
+        )
+    assert res.ai_unavailable is True
+    assert res.ai_error is not None
+    assert secret not in res.ai_error
+    assert secret not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_tests_do_not_use_real_key_or_real_cache_by_default() -> None:
+    import core.perception as perception_mod
+
+    assert get_gemini_api_key() is None
+    assert perception_mod.DEFAULT_CACHE_PATH.name == "isolated_ai_cache.json"

@@ -21,6 +21,7 @@ from core.pipeline import (
     PARSER_LABEL,
     load_scenario_frames,
     parse_custom_frame,
+    partition_monitor_alerts,
     process_frame,
     run_scenario,
     sort_alerts_critical_first,
@@ -413,11 +414,94 @@ def test_pipeline_with_batch_cache_and_analyst(tmp_path: Path) -> None:
     assert len(list_analyses(conn, kind="ask")) == 2
 
     # One-line summary.
-    summary = summarise_session(conn, cfg=cfg, client=analyst_client)
+    summary = summarise_session(conn, cfg=cfg, cache_path=cache_path, client=analyst_client)
     assert summary.model == cfg.model
     assert "\n" not in summary.text
     assert len(list_analyses(conn, kind="summary")) == 1
     conn.close()
+
+
+def test_warm_demo_cache_makes_zero_api_calls(tmp_path: Path) -> None:
+    import json
+
+    cfg = load_config(CONFIG_PATH)
+    cache_path = tmp_path / "warm_cache.json"
+    demo_frames = load_scenario_frames("demo", SCENARIOS_PATH)
+
+    def perc_handler(_kwargs):
+        items = [{"frame_id": f.frame_id, "objects": []} for f in demo_frames]
+        return _FakeResponse(json.dumps({"items": items}))
+
+    def analyst_handler(kwargs):
+        cfg_arg = kwargs["config"]
+        if getattr(cfg_arg, "response_schema", None) is not None:
+            return _FakeResponse(
+                json.dumps({"explanation": "Cached explanation.", "recommendation": "Cached rec."})
+            )
+        return _FakeResponse("Cached one-line session summary.")
+
+    # Cold run populates perception, explain, and summary entries in cache_path.
+    conn1 = init_db(tmp_path / "cold.db")
+    run_scenario(
+        conn1,
+        demo_frames,
+        cfg,
+        use_ai=True,
+        run_analyst=True,
+        batch_cache=True,
+        cache_path=cache_path,
+        perception_client=_FakeClient(perc_handler),
+        analyst_client=_FakeClient(analyst_handler),
+    )
+    summarise_session(conn1, cfg=cfg, cache_path=cache_path, client=_FakeClient(analyst_handler))
+    conn1.close()
+
+    # Warm run with a client that raises on any API call must make ZERO calls.
+    def fail_if_called(_kwargs):
+        raise AssertionError("Gemini API must not be called on warm cache")
+
+    bomb_client = _FakeClient(fail_if_called)
+    conn2 = init_db(tmp_path / "warm.db")
+    warm_results = run_scenario(
+        conn2,
+        demo_frames,
+        cfg,
+        use_ai=True,
+        run_analyst=True,
+        batch_cache=True,
+        cache_path=cache_path,
+        perception_client=bomb_client,
+        analyst_client=bomb_client,
+    )
+    warm_summary = summarise_session(conn2, cfg=cfg, cache_path=cache_path, client=bomb_client)
+    assert len(bomb_client.models.calls) == 0
+    assert all(r.parser_label == "cache + safety net" for r in warm_results)
+    assert warm_summary.model == cfg.model
+    assert warm_summary.text == "Cached one-line session summary."
+    conn2.close()
+
+
+def test_partition_monitor_alerts_and_timeout_config() -> None:
+    cfg = load_config(CONFIG_PATH)
+    assert cfg.thresholds.gemini_timeout_s == 20
+
+    sample = [
+        {"id": 1, "severity": "WARNING"},
+        {"id": 2, "severity": "MEDIUM"},
+        {"id": 3, "severity": "HIGH"},
+        {"id": 4, "severity": "CRITICAL"},
+        {"id": 5, "severity": "WARNING"},
+    ]
+    priority, warnings = partition_monitor_alerts(sample)
+    assert [(a["severity"], a["id"]) for a in priority] == [
+        ("CRITICAL", 4),
+        ("HIGH", 3),
+        ("MEDIUM", 2),
+    ]
+    assert [(a["severity"], a["id"]) for a in warnings] == [
+        ("WARNING", 5),
+        ("WARNING", 1),
+    ]
 
 
 def test_ai_failure_still_alerts_and_uses_template_analyst(tmp_path: Path) -> None:
@@ -449,6 +533,8 @@ def test_ai_failure_still_alerts_and_uses_template_analyst(tmp_path: Path) -> No
     )
     assert res.ai_unavailable is True
     assert "AI unavailable" in res.parser_label
+    assert res.ai_error is not None
+    assert "TimeoutError" in res.ai_error
     assert [(a.rule_id, a.severity) for a in res.evaluation.alerts] == [("R1", "HIGH")]
 
     explain_rows = list_analyses(conn, kind="explain")

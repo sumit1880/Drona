@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
 from pydantic import BaseModel, ValidationError
@@ -21,7 +23,19 @@ from core.db import (
     search_observations as db_search_observations,
 )
 from core.models import AnalysisRecord, AppConfig, load_config
-from core.perception import _build_genai_client, _strip_json_fences, get_gemini_api_key
+from core.perception import (
+    DEFAULT_CACHE_PATH as _PERCEPTION_DEFAULT_CACHE_PATH,
+    _build_genai_client,
+    _strip_json_fences,
+    get_gemini_api_key,
+    load_ai_cache,
+    make_cache_key,
+    sanitize_ai_error,
+    save_ai_cache,
+)
+
+logger = logging.getLogger("drona.ai")
+DEFAULT_CACHE_PATH = _PERCEPTION_DEFAULT_CACHE_PATH
 
 RULE_TEMPLATE_RECOMMENDATIONS: dict[str, str] = {
     "R1": "Dispatch security or activate deterrent lighting to verify the person in the protected zone.",
@@ -70,6 +84,7 @@ class AskResult:
     model: str
     analysis_id: int
     tool_calls_used: list[str]
+    ai_error: Optional[str] = None
 
 
 def _sim_now(conn: sqlite3.Connection) -> datetime:
@@ -94,9 +109,11 @@ def explain_incident(
     cfg: Optional[AppConfig] = None,
     *,
     api_key: Optional[str] = None,
+    cache_path: Optional[str | Path] = None,
     client: Any = None,
+    error_out: Optional[list[str]] = None,
 ) -> AnalysisRecord:
-    """Explain an incident and recommend an action; saves to analyses."""
+    """Explain an incident and recommend an action; uses cache and saves to analyses."""
     config = cfg or load_config()
     inc = get_incident(conn, incident_id)
     if inc is None:
@@ -105,10 +122,31 @@ def explain_incident(
     alerts = list_alerts(conn, incident_id)
     frame_ids = sorted({a["frame_id"] for a in alerts})
     frames_by_id = {f["id"]: f for f in list_frames(conn)}
-    context = {
-        "incident": inc,
-        "alerts": alerts,
-        "frames": [frames_by_id[fid] for fid in frame_ids if fid in frames_by_id],
+
+    # Canonical context excludes volatile auto-increment IDs so warm demos hit cache cleanly.
+    canonical_context = {
+        "kind": "explain",
+        "zone": inc["zone"],
+        "severity": inc["severity"],
+        "alerts": [
+            {
+                "rule_id": a["rule_id"],
+                "frame_id": a["frame_id"],
+                "severity": a["severity"],
+                "message": a["message"],
+            }
+            for a in alerts
+        ],
+        "frames": [
+            {
+                "id": frames_by_id[fid]["id"],
+                "time": frames_by_id[fid]["time"],
+                "zone": frames_by_id[fid]["zone"],
+                "text": frames_by_id[fid]["text"],
+            }
+            for fid in frame_ids
+            if fid in frames_by_id
+        ],
     }
 
     now_dt = _sim_now(conn)
@@ -117,33 +155,68 @@ def explain_incident(
     recommendation: Optional[str] = None
     model_used = "template"
 
-    resolved_key = api_key or get_gemini_api_key()
-    if client is not None or resolved_key:
-        try:
-            from google.genai import types
+    active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
+    cache = load_ai_cache(active_cache_path)
+    cache_key = make_cache_key(
+        config.model,
+        config.prompt_version,
+        "explain\n" + json.dumps(canonical_context, sort_keys=True),
+    )
 
-            active_client = client or _build_genai_client(
-                resolved_key or "", config.thresholds.gemini_timeout_s
-            )
-            response = active_client.models.generate_content(
-                model=config.model,
-                contents=f"Incident data:\n{json.dumps(context, indent=2)}",
-                config=types.GenerateContentConfig(
-                    system_instruction=_EXPLAIN_SYSTEM_PROMPT,
-                    temperature=0.2,
-                    response_mime_type="application/json",
-                    response_schema=_ExplainOutput,
-                ),
-            )
-            raw_text = getattr(response, "text", None) or ""
-            parsed = _ExplainOutput.model_validate_json(_strip_json_fences(raw_text))
-            explanation = parsed.explanation.strip()
-            recommendation = parsed.recommendation.strip()
+    if cache_key in cache:
+        cached = cache[cache_key]
+        exp_val = str(cached.get("explanation") or "").strip()
+        rec_val = str(cached.get("recommendation") or "").strip()
+        if exp_val and rec_val:
+            explanation = exp_val
+            recommendation = rec_val
             model_used = config.model
-        except (ValidationError, Exception):
-            explanation = None
-            recommendation = None
-            model_used = "template"
+
+    if not explanation:
+        resolved_key = api_key or get_gemini_api_key()
+        if client is not None or resolved_key:
+            try:
+                from google.genai import types
+
+                active_client = client or _build_genai_client(
+                    resolved_key or "", config.thresholds.gemini_timeout_s
+                )
+                response = active_client.models.generate_content(
+                    model=config.model,
+                    contents=f"Incident data:\n{json.dumps(canonical_context, indent=2)}",
+                    config=types.GenerateContentConfig(
+                        system_instruction=_EXPLAIN_SYSTEM_PROMPT,
+                        temperature=0.2,
+                        response_mime_type="application/json",
+                        response_schema=_ExplainOutput,
+                    ),
+                )
+                raw_text = getattr(response, "text", None) or ""
+                parsed = _ExplainOutput.model_validate_json(_strip_json_fences(raw_text))
+                explanation = parsed.explanation.strip()
+                recommendation = parsed.recommendation.strip()
+                model_used = config.model
+                cache[cache_key] = {
+                    "model": config.model,
+                    "prompt_version": config.prompt_version,
+                    "kind": "explain",
+                    "explanation": explanation,
+                    "recommendation": recommendation,
+                }
+                save_ai_cache(cache, active_cache_path)
+            except (ValidationError, Exception) as exc:
+                reason = sanitize_ai_error(exc, resolved_key)
+                logger.warning("Analyst explain failed for incident %s: %s", incident_id, reason)
+                if error_out is not None:
+                    error_out.append(reason)
+                explanation = None
+                recommendation = None
+                model_used = "template"
+        else:
+            reason = "missing Gemini API key"
+            logger.warning("Analyst explain unavailable for incident %s: %s", incident_id, reason)
+            if error_out is not None:
+                error_out.append(reason)
 
     if not explanation:
         rule_desc = "; ".join(f"{a['rule_id']} ({a['severity']} @ {a['frame_id']}): {a['message']}" for a in alerts)
@@ -259,6 +332,7 @@ def ask_analyst(
     tool_log: list[str] = []
     answer: Optional[str] = None
     model_used = "template"
+    ai_error: Optional[str] = None
 
     resolved_key = api_key or get_gemini_api_key()
     if client is not None or resolved_key:
@@ -294,9 +368,17 @@ def ask_analyst(
             if candidate_text:
                 answer = candidate_text
                 model_used = config.model
-        except Exception:
+            else:
+                ai_error = "empty response from Gemini"
+                logger.warning("Analyst ask returned empty response")
+        except Exception as exc:
             answer = None
             model_used = "template"
+            ai_error = sanitize_ai_error(exc, resolved_key)
+            logger.warning("Analyst ask failed: %s", ai_error)
+    else:
+        ai_error = "missing Gemini API key"
+        logger.warning("Analyst ask unavailable: %s", ai_error)
 
     if not answer:
         answer = _template_ask_fallback(conn, question)
@@ -315,6 +397,7 @@ def ask_analyst(
         model=model_used,
         analysis_id=analysis_id,
         tool_calls_used=tool_log,
+        ai_error=ai_error,
     )
 
 
@@ -323,9 +406,11 @@ def summarise_session(
     cfg: Optional[AppConfig] = None,
     *,
     api_key: Optional[str] = None,
+    cache_path: Optional[str | Path] = None,
     client: Any = None,
+    error_out: Optional[list[str]] = None,
 ) -> AnalysisRecord:
-    """Generate a one-sentence summary for the current session and save to analyses."""
+    """Generate a one-sentence summary for the current session; uses cache and saves to analyses."""
     config = cfg or load_config()
     frames = list_frames(conn)
     incidents = list_incidents(conn)
@@ -333,41 +418,85 @@ def summarise_session(
     now_dt = _sim_now(conn)
     now_iso = now_dt.isoformat()
 
-    context = {
+    canonical_context = {
+        "kind": "summary",
         "frame_count": len(frames),
-        "time_range": [frames[0]["time"], frames[-1]["time"]] if frames else [],
-        "incident_count": len(incidents),
-        "incidents": incidents,
-        "alerts": alerts,
+        "frames": [
+            {"id": f["id"], "time": f["time"], "zone": f["zone"], "text": f["text"]}
+            for f in frames
+        ],
+        "incidents": [
+            {"zone": i["zone"], "severity": i["severity"], "status": i["status"]}
+            for i in incidents
+        ],
+        "alerts": [
+            {
+                "rule_id": a["rule_id"],
+                "frame_id": a["frame_id"],
+                "severity": a["severity"],
+                "message": a["message"],
+            }
+            for a in alerts
+        ],
     }
 
     summary_text: Optional[str] = None
     model_used = "template"
 
-    resolved_key = api_key or get_gemini_api_key()
-    if (client is not None or resolved_key) and frames:
-        try:
-            from google.genai import types
+    active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
+    cache = load_ai_cache(active_cache_path)
+    cache_key = make_cache_key(
+        config.model,
+        config.prompt_version,
+        "summary\n" + json.dumps(canonical_context, sort_keys=True),
+    )
 
-            active_client = client or _build_genai_client(
-                resolved_key or "", config.thresholds.gemini_timeout_s
-            )
-            response = active_client.models.generate_content(
-                model=config.model,
-                contents=f"Session snapshot:\n{json.dumps(context, indent=2)}",
-                config=types.GenerateContentConfig(
-                    system_instruction=_SUMMARY_SYSTEM_PROMPT,
-                    temperature=0.2,
-                ),
-            )
-            raw = (getattr(response, "text", None) or "").strip()
-            if raw:
-                # Keep one clean single-line sentence.
-                summary_text = " ".join(raw.splitlines()).strip()
-                model_used = config.model
-        except Exception:
-            summary_text = None
-            model_used = "template"
+    if frames and cache_key in cache:
+        cached_text = str(cache[cache_key].get("text") or "").strip()
+        if cached_text:
+            summary_text = cached_text
+            model_used = config.model
+
+    if not summary_text and frames:
+        resolved_key = api_key or get_gemini_api_key()
+        if client is not None or resolved_key:
+            try:
+                from google.genai import types
+
+                active_client = client or _build_genai_client(
+                    resolved_key or "", config.thresholds.gemini_timeout_s
+                )
+                response = active_client.models.generate_content(
+                    model=config.model,
+                    contents=f"Session snapshot:\n{json.dumps(canonical_context, indent=2)}",
+                    config=types.GenerateContentConfig(
+                        system_instruction=_SUMMARY_SYSTEM_PROMPT,
+                        temperature=0.2,
+                    ),
+                )
+                raw = (getattr(response, "text", None) or "").strip()
+                if raw:
+                    summary_text = " ".join(raw.splitlines()).strip()
+                    model_used = config.model
+                    cache[cache_key] = {
+                        "model": config.model,
+                        "prompt_version": config.prompt_version,
+                        "kind": "summary",
+                        "text": summary_text,
+                    }
+                    save_ai_cache(cache, active_cache_path)
+            except Exception as exc:
+                reason = sanitize_ai_error(exc, resolved_key)
+                logger.warning("Analyst summary failed: %s", reason)
+                if error_out is not None:
+                    error_out.append(reason)
+                summary_text = None
+                model_used = "template"
+        else:
+            reason = "missing Gemini API key"
+            logger.warning("Analyst summary unavailable: %s", reason)
+            if error_out is not None:
+                error_out.append(reason)
 
     if not summary_text:
         if not frames:

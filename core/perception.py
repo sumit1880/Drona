@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -13,6 +14,8 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, ValidationError
 
 from core.models import AppConfig, DetectedObject, FrameInput, GeminiPerceptionOutput
+
+logger = logging.getLogger("drona.ai")
 
 DEFAULT_CACHE_PATH = Path(__file__).resolve().parent.parent / "data" / "ai_cache.json"
 
@@ -371,6 +374,20 @@ class PerceptionResult:
     parser_label: str
     ai_unavailable: bool = False
     from_cache: bool = False
+    ai_error: Optional[str] = None
+
+
+def sanitize_ai_error(err: BaseException | str, api_key: Optional[str] = None) -> str:
+    """Return a concise single-line error reason with any API key redacted."""
+    raw = str(err).strip() if not isinstance(err, BaseException) else f"{type(err).__name__}: {err}".strip()
+    if api_key:
+        raw = raw.replace(api_key, "[REDACTED]")
+    raw = re.sub(r"AIza[0-9A-Za-z_-]{10,}", "[REDACTED]", raw)
+    raw = re.sub(r"(?i)(api[_-]?key|key)\s*[:=]\s*[^\s&\"']+", r"\1=[REDACTED]", raw)
+    single_line = " ".join(raw.splitlines()).strip()
+    if len(single_line) > 140:
+        return single_line[:137] + "..."
+    return single_line or "AI request failed"
 
 
 class _BatchFrameResult(BaseModel):
@@ -406,9 +423,9 @@ def make_cache_key(model: str, prompt_version: str, text: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def load_ai_cache(cache_path: str | Path = DEFAULT_CACHE_PATH) -> dict[str, Any]:
+def load_ai_cache(cache_path: Optional[str | Path] = None) -> dict[str, Any]:
     """Load persisted AI perception cache from JSON, or return empty dict."""
-    path = Path(cache_path)
+    path = Path(cache_path if cache_path is not None else DEFAULT_CACHE_PATH)
     if not path.exists():
         return {}
     try:
@@ -418,9 +435,9 @@ def load_ai_cache(cache_path: str | Path = DEFAULT_CACHE_PATH) -> dict[str, Any]
         return {}
 
 
-def save_ai_cache(cache: dict[str, Any], cache_path: str | Path = DEFAULT_CACHE_PATH) -> None:
+def save_ai_cache(cache: dict[str, Any], cache_path: Optional[str | Path] = None) -> None:
     """Persist AI perception cache atomically to JSON."""
-    path = Path(cache_path)
+    path = Path(cache_path if cache_path is not None else DEFAULT_CACHE_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cache, indent=2, sort_keys=True), encoding="utf-8")
 
@@ -478,7 +495,7 @@ def perceive_frame(
     cfg: AppConfig,
     *,
     api_key: Optional[str] = None,
-    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    cache_path: Optional[str | Path] = None,
     client: Any = None,
 ) -> PerceptionResult:
     """Perceive objects in frame text using cache -> Gemini -> keyword safety net."""
@@ -490,7 +507,8 @@ def perceive_frame(
             from_cache=False,
         )
 
-    cache = load_ai_cache(cache_path)
+    active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
+    cache = load_ai_cache(active_cache_path)
     key = make_cache_key(cfg.model, cfg.prompt_version, text)
     if key in cache:
         try:
@@ -509,30 +527,41 @@ def perceive_frame(
 
     resolved_key = api_key or get_gemini_api_key()
     if client is None and not resolved_key:
+        reason = "missing Gemini API key"
+        logger.warning("Perception AI unavailable: %s", reason)
         kw_objs = parse_keywords(text)
         return PerceptionResult(
             detections=[(o, "keyword") for o in kw_objs],
             parser_label="keyword parser (AI unavailable)",
             ai_unavailable=True,
             from_cache=False,
+            ai_error=reason,
         )
 
+    error_reason: Optional[str] = None
+    parsed: Optional[GeminiPerceptionOutput] = None
     try:
         active_client = client or _build_genai_client(
             resolved_key or "",
             cfg.thresholds.gemini_timeout_s,
         )
         parsed = _call_gemini_perception(active_client, cfg.model, text)
-    except Exception:
+        if parsed is None:
+            error_reason = "invalid JSON returned twice"
+    except Exception as exc:
         parsed = None
+        error_reason = sanitize_ai_error(exc, resolved_key)
 
     if parsed is None:
+        reason = error_reason or "AI request failed"
+        logger.warning("Perception AI unavailable: %s", reason)
         kw_objs = parse_keywords(text)
         return PerceptionResult(
             detections=[(o, "keyword") for o in kw_objs],
             parser_label="keyword parser (AI unavailable)",
             ai_unavailable=True,
             from_cache=False,
+            ai_error=reason,
         )
 
     cache[key] = {
@@ -541,7 +570,7 @@ def perceive_frame(
         "text": text.strip(),
         "objects": [o.model_dump() for o in parsed.objects],
     }
-    save_ai_cache(cache, cache_path)
+    save_ai_cache(cache, active_cache_path)
 
     merged = apply_safety_net(text, parsed.objects, primary_parser="gemini")
     return PerceptionResult(
@@ -557,13 +586,14 @@ def perceive_batch(
     cfg: AppConfig,
     *,
     api_key: Optional[str] = None,
-    cache_path: str | Path = DEFAULT_CACHE_PATH,
+    cache_path: Optional[str | Path] = None,
     client: Any = None,
-) -> int:
-    """Perceive all uncached frames in one Gemini request to save quota. Returns count cached."""
+) -> tuple[int, Optional[str]]:
+    """Perceive all uncached frames in one Gemini request. Returns (count_cached, error_reason)."""
     from google.genai import types
 
-    cache = load_ai_cache(cache_path)
+    active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
+    cache = load_ai_cache(active_cache_path)
     uncached: list[FrameInput] = []
     for frame in frames:
         if not frame.text or not frame.text.strip():
@@ -573,16 +603,19 @@ def perceive_batch(
             uncached.append(frame)
 
     if not uncached:
-        return 0
+        return 0, None
 
     resolved_key = api_key or get_gemini_api_key()
     if client is None and not resolved_key:
-        return 0
+        reason = "missing Gemini API key"
+        logger.warning("Batch perception skipped: %s", reason)
+        return 0, reason
 
     payload = json.dumps(
         [{"frame_id": f.frame_id, "text": f.text} for f in uncached],
         indent=2,
     )
+    batch_error: Optional[str] = None
     try:
         active_client = client or _build_genai_client(
             resolved_key or "",
@@ -611,11 +644,16 @@ def perceive_batch(
                 break
             except (ValidationError, ValueError):
                 continue
-    except Exception:
-        return 0
+        if parsed_batch is None:
+            batch_error = "invalid JSON returned twice"
+    except Exception as exc:
+        batch_error = sanitize_ai_error(exc, resolved_key)
+        logger.warning("Batch perception failed: %s", batch_error)
+        return 0, batch_error
 
     if parsed_batch is None:
-        return 0
+        logger.warning("Batch perception failed: %s", batch_error)
+        return 0, batch_error
 
     by_id = {f.frame_id: f for f in uncached}
     added = 0
@@ -633,5 +671,5 @@ def perceive_batch(
         added += 1
 
     if added:
-        save_ai_cache(cache, cache_path)
-    return added
+        save_ai_cache(cache, active_cache_path)
+    return added, None

@@ -1,1 +1,246 @@
-{}
+{
+  "09897e586aaa8d2c791ae8b34f3600992cdea6e11c7fd4d092595af102fe49f2": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [],
+    "prompt_version": "v1",
+    "text": "No person visible near the back gate, area is clear."
+  },
+  "0b9874bab14f9ac465a50d99957aab2453e5c67726ae2ca78b7fdff0e2e7241b": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "parked at the garage",
+        "certainty": "clear",
+        "colour": "blue",
+        "description": "truck",
+        "make": "Ford",
+        "plate": null,
+        "type": "vehicle"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "Blue Ford F150 truck parked at the garage."
+  },
+  "263e1783ccc02e20fe5b62d0fe43b42fd7fbf191321f1c6585feea1a319bdade": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "loitering near the main gate",
+        "certainty": "clear",
+        "colour": "black",
+        "description": "wearing a hoodie",
+        "make": null,
+        "plate": null,
+        "type": "person"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "The person in a black hoodie is loitering near the main gate."
+  },
+  "39c25fe85532e8e14901e3f7d4a6611b90ce5d1397ed896da19f815d73d0f7b8": {
+    "explanation": "In frame F012, drone D1 detected thick smoke rising behind the storage shed while operating with a critically low battery level of 18%.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Immediately recall drone D1 to its designated charging station and dispatch ground personnel to investigate the reported smoke near the storage shed."
+  },
+  "39cda8f3c7d5d247528692d4972943676c84665a5bb4c5f4a314153859375559": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "waiting near the main gate",
+        "certainty": "clear",
+        "colour": "black",
+        "description": "wearing a black hoodie",
+        "make": null,
+        "plate": null,
+        "type": "person"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "The person in a black hoodie is still waiting near the main gate."
+  },
+  "43bb71e9bde5f0d7baa697103e3357153f9f62bc4369d78cc2f9619dc1e05d14": {
+    "explanation": "At frame F011, the storage_shed zone was not observed for 155 minutes because the drone was occupied elsewhere, specifically monitoring a truck parked at the garage.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Adjust patrol routes to ensure the storage_shed is visited more frequently to prevent prolonged monitoring gaps."
+  },
+  "47a63a12abe514b8a19e3c38aefc1f79de6d59df32d1aae7f495d15920d945b5": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "standing near the main gate",
+        "certainty": "clear",
+        "colour": "black",
+        "description": "wearing a black hoodie",
+        "make": null,
+        "plate": null,
+        "type": "person"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "A person in a black hoodie is standing near the main gate."
+  },
+  "48f9310a61b64ccc96a79cee5d6c12722b341c13567994c9ecef5a754385484b": {
+    "explanation": "At frame F011, the drone observed activity at the garage instead of the required main_gate zone, leading to a prolonged absence of 165 minutes from the key zone.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Adjust the drone patrol routing schedule to increase visit frequency and reduce observation gaps at the main_gate zone."
+  },
+  "4fe9dc5fabe7008ea48dd0c877ea09db6861f0dfb40e6003b0bc6dac72690307": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [],
+    "prompt_version": "v1",
+    "text": "Storage shed perimeter is clear."
+  },
+  "64cb44e67bf3b2a8e9ed25f525c2b91b32827282b6096a1dc7378b505a56e31d": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [],
+    "prompt_version": "v1",
+    "text": "A red fire hydrant near the driveway, no person or vehicle visible."
+  },
+  "675e3746fc10ac09906f44f0bfe77a320449f46153a7914d016b0ebc40b08216": {
+    "explanation": "An unprofiled person wearing a green vest was detected in the restricted storage_shed zone at frame F008.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Deploy a security patrol to verify the person's authorization status in the storage shed."
+  },
+  "739bac45c297120a4a6e0835c99ff191679f7acc4aba9bd3d571a5caf14999e7": {
+    "kind": "summary",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "text": "The monitoring session recorded notable activities including a person loitering at the main gate (frames F001\u2013F003), vehicle movements at the main gate and garage (frames F006, F009, F011), an unprofiled person near the storage shed (frame F008), a low drone battery warning (frame F012), and critical incidents of smoke and fire developing behind the storage shed (frames F012\u2013F013)."
+  },
+  "8eb2bb996a4f904abdc8a4c20ab1ca6bd0aff84b3c5ff791687aea0c199ba0a2": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "walking near the storage shed",
+        "certainty": "clear",
+        "colour": "green",
+        "description": "wearing a green vest",
+        "make": null,
+        "plate": null,
+        "type": "person"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "A person in a green vest walking near the storage shed."
+  },
+  "931045731e628f42901aefada7ade20f3d9c767409d0c55a63990f9b65fb7281": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [],
+    "prompt_version": "v1",
+    "text": "Back gate is clear."
+  },
+  "9a50b1edf889db1d9f5bff717365e7d3c0133c18c273bf6b3b1a1201bc9f11a7": {
+    "explanation": "In frame F006, the drone observed activity at the main gate instead of the storage_shed, resulting in the storage_shed zone going unobserved for 690 minutes.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Adjust the drone patrol schedule to ensure frequent and regular coverage of the storage_shed zone to prevent extended monitoring gaps."
+  },
+  "a86cf23613eb7f9a958f50bc841ec4b74bc83e7653a59648da7157c02acb5464": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "parked",
+        "certainty": "clear",
+        "colour": "blue",
+        "description": "pickup truck",
+        "make": "Ford",
+        "plate": null,
+        "type": "vehicle"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "Blue Ford F150 truck returned and parked at the garage."
+  },
+  "bcca60a15de0a01410cdb5dee23e98cec44e71d7584e83770920cf3b232dbc69": {
+    "explanation": "During frame F011, surveillance focused on the garage while the key zone back_gate experienced a prolonged lack of observation, remaining unmonitored for 160 minutes.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Adjust drone patrol routes to ensure regular and timely coverage of the back_gate zone to prevent extended surveillance blind spots."
+  },
+  "c08c59c907684dac08631e8b12da0dc87c2d039cf9d36cb075e743eeb1690468": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "entering the main gate",
+        "certainty": "clear",
+        "colour": "silver",
+        "description": "Silver Toyota entering the main gate",
+        "make": "Toyota",
+        "plate": "OWN-101",
+        "type": "vehicle"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "Silver Toyota with plate OWN-101 entering the main gate."
+  },
+  "ca26e27975e9f578f88a2122b2ea3ad385e1d52232f4c2600c7071a379275b1f": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "burning behind the storage shed",
+        "certainty": "clear",
+        "colour": "orange",
+        "description": "Bright orange flames",
+        "make": null,
+        "plate": null,
+        "type": "fire"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "Bright orange flames burning behind the storage shed."
+  },
+  "cc11aa39f3f214d02c4386c2c6135c0565d4e49f85e8f1e9e16d721bfdd8594f": {
+    "explanation": "The storage_shed was unobserved for 155 minutes leading up to frame F011. Subsequently, smoke was detected in frame F012, which escalated to active fire conditions observed in frame F013.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Install automated thermal sensors and increase drone patrol frequency over the storage_shed zone to detect early signs of fire."
+  },
+  "d54411e9e47bbe18ac6b98501b8b0594fe04bf250717e49dde2c881fbb6c4d02": {
+    "explanation": "The drone failed to monitor the key zone back_gate for an extended period of 695 minutes as noted in alert rule R11 at frame F006.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Increase patrol frequency and update routing schedules to ensure regular surveillance of the back_gate zone."
+  },
+  "ddd7cc89ca88ee50953c5e6aff2712bc8389cd4ea4f36540aa909ffe0afac80a": {
+    "model": "gemini-3.5-flash-lite",
+    "objects": [
+      {
+        "activity": "rising",
+        "certainty": "clear",
+        "colour": null,
+        "description": "Thick smoke rising behind the storage shed",
+        "make": null,
+        "plate": null,
+        "type": "smoke"
+      }
+    ],
+    "prompt_version": "v1",
+    "text": "Thick smoke rising behind the storage shed."
+  },
+  "fc6e48756a99a99bc6f8068aa0055490be4fec5f22086e2a542aa2b03b668d21": {
+    "explanation": "In frame F011, the drone observed the garage while the storage shed was unmonitored for an extended period. Subsequently, in frame F012, thick smoke was detected rising behind the storage shed, indicating a fire or combustion hazard in the area.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Deploy a dedicated smoke and thermal sensor array inside the storage shed to provide immediate automated alerts independent of scheduled drone patrol intervals."
+  },
+  "fedf7521fdb3069439b8e6921e109b4a754bb5e5a35d6e841a9d700e9c936ca4": {
+    "explanation": "At frame F001, an unauthorized individual wearing a black hoodie was detected standing near the main_gate zone during night hours.",
+    "kind": "explain",
+    "model": "gemini-3.5-flash-lite",
+    "prompt_version": "v1",
+    "recommendation": "Deploy a security patrol to investigate the main gate area and verify the identity of the individual."
+  }
+}
