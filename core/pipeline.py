@@ -5,15 +5,22 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
 from core.analyst import explain_incident
-from core.db import frame_exists, insert_frame
+from core.db import (
+    frame_exists,
+    get_incident,
+    has_follow_up_frame,
+    insert_frame,
+    list_alerts,
+    update_incident_verification,
+)
 from core.models import AnalysisRecord, AppConfig, DetectedObject, FrameInput, load_config
 from core.perception import DEFAULT_CACHE_PATH, parse_keywords, perceive_batch, perceive_frame
-from core.rules import SEVERITY_RANK, EvaluationResult, evaluate_rules
+from core.rules import SEVERITY_RANK, EvaluationResult, SecondLookRequest, evaluate_rules
 from core.tracker import TrackedDetection, track_detections
 
 DEFAULT_SCENARIOS_PATH = Path(__file__).resolve().parent.parent / "data" / "scenarios.json"
@@ -78,6 +85,23 @@ def partition_monitor_alerts(
 
 
 @dataclass
+class SecondLookOutcome:
+    """Before/after summary for a simulated second-look follow-up frame."""
+
+    original_frame_id: str
+    follow_up_frame_id: str
+    zone: str
+    obj_type: str
+    outcome: str  # "confirmed" or "not_confirmed"
+    before_text: str
+    after_text: str
+    before_alerts: list[str]
+    after_alerts: list[str]
+    incident_id: Optional[int] = None
+    simulated_note: str = "drone movement simulated"
+
+
+@dataclass
 class FrameResult:
     """Output of processing a single drone frame through the pipeline."""
 
@@ -89,6 +113,8 @@ class FrameResult:
     detections: list[TrackedDetection] = field(default_factory=list)
     evaluation: EvaluationResult = field(default_factory=EvaluationResult)
     analyses: list[AnalysisRecord] = field(default_factory=list)
+    second_looks: list[SecondLookOutcome] = field(default_factory=list)
+    pending_second_looks: list[SecondLookRequest] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
 
 
@@ -139,9 +165,44 @@ def format_detection_log(
     return f"{label} spotted at {zone}, {time_str}"
 
 
-def process_frame(
+def _second_look_confirmed(
+    requested_types: set[str],
+    follow_up_detections: list[TrackedDetection],
+) -> bool:
+    """Return True if the follow-up frame confirms any requested unclear object type."""
+    detected_types = {td.detection.type for td in follow_up_detections}
+    for req_type in requested_types:
+        if req_type == "unknown":
+            if detected_types & {"person", "vehicle", "fire", "smoke"}:
+                return True
+            if any(
+                td.detection.type == "unknown" and td.detection.certainty == "clear"
+                for td in follow_up_detections
+            ):
+                return True
+        elif req_type == "smoke":
+            if detected_types & {"smoke", "fire"}:
+                return True
+        elif req_type in detected_types:
+            return True
+    return False
+
+
+def _next_follow_up_frame_id(conn: sqlite3.Connection, orig_frame_id: str) -> str:
+    candidate = f"{orig_frame_id}-2"
+    if not frame_exists(conn, candidate):
+        return candidate
+    idx = 3
+    while frame_exists(conn, f"{orig_frame_id}-{idx}"):
+        idx += 1
+    return f"{orig_frame_id}-{idx}"
+
+
+def submit_second_look(
     conn: sqlite3.Connection,
-    raw_frame: FrameInput | dict[str, Any],
+    orig_frame: FrameInput,
+    follow_up_text: str,
+    requests: list[SecondLookRequest],
     cfg: Optional[AppConfig] = None,
     *,
     use_ai: bool = True,
@@ -150,8 +211,101 @@ def process_frame(
     cache_path: Optional[str | Path] = None,
     perception_client: Any = None,
     analyst_client: Any = None,
+) -> Optional[SecondLookOutcome]:
+    """Save and evaluate a follow-up frame for an unclear detection (max once per incident)."""
+    config = cfg or load_config()
+    if not follow_up_text or not follow_up_text.strip() or not requests:
+        return None
+    if has_follow_up_frame(conn, orig_frame.frame_id):
+        return None
+
+    for req in requests:
+        if req.incident_id is not None:
+            inc = get_incident(conn, req.incident_id)
+            if inc is not None and inc.get("verification") in ("confirmed", "not_confirmed"):
+                return None
+
+    follow_up_id = _next_follow_up_frame_id(conn, orig_frame.frame_id)
+    follow_up_frame = FrameInput(
+        frame_id=follow_up_id,
+        drone_id=orig_frame.drone_id,
+        time=orig_frame.time + timedelta(seconds=15),
+        zone=orig_frame.zone,
+        battery=orig_frame.battery,
+        altitude_m=orig_frame.altitude_m,
+        text=follow_up_text.strip(),
+        follow_up=None,
+        follow_up_of=orig_frame.frame_id,
+    )
+
+    follow_res = process_frame(
+        conn,
+        follow_up_frame,
+        config,
+        use_ai=use_ai,
+        run_analyst=run_analyst,
+        auto_second_look=False,
+        api_key=api_key,
+        cache_path=cache_path,
+        perception_client=perception_client,
+        analyst_client=analyst_client,
+    )
+
+    requested_types = {r.obj_type for r in requests}
+    confirmed = _second_look_confirmed(requested_types, follow_res.detections)
+    outcome = "confirmed" if confirmed else "not_confirmed"
+
+    target_incident_id: Optional[int] = None
+    for req in requests:
+        if req.incident_id is not None:
+            update_incident_verification(conn, req.incident_id, outcome)
+            target_incident_id = req.incident_id
+    for al in follow_res.evaluation.alerts:
+        if al.rule_id != "R11":
+            update_incident_verification(conn, al.incident_id, outcome)
+            if target_incident_id is None:
+                target_incident_id = al.incident_id
+
+    before_alerts = [
+        f"{a['rule_id']} ({a['severity']}): {a['message']}"
+        for a in list_alerts(conn)
+        if a["frame_id"] == orig_frame.frame_id and a["rule_id"] != "R11"
+    ]
+    after_alerts = [
+        f"{a['rule_id']} ({a['severity']}): {a['message']}"
+        for a in list_alerts(conn)
+        if a["frame_id"] in (orig_frame.frame_id, follow_up_id) and a["rule_id"] != "R11"
+    ]
+
+    return SecondLookOutcome(
+        original_frame_id=orig_frame.frame_id,
+        follow_up_frame_id=follow_up_id,
+        zone=orig_frame.zone,
+        obj_type=", ".join(sorted(requested_types)),
+        outcome=outcome,
+        before_text=orig_frame.text or "",
+        after_text=follow_up_text.strip(),
+        before_alerts=before_alerts,
+        after_alerts=after_alerts,
+        incident_id=target_incident_id,
+        simulated_note="drone movement simulated",
+    )
+
+
+def process_frame(
+    conn: sqlite3.Connection,
+    raw_frame: FrameInput | dict[str, Any],
+    cfg: Optional[AppConfig] = None,
+    *,
+    use_ai: bool = True,
+    run_analyst: bool = True,
+    auto_second_look: bool = True,
+    api_key: Optional[str] = None,
+    cache_path: Optional[str | Path] = None,
+    perception_client: Any = None,
+    analyst_client: Any = None,
 ) -> FrameResult:
-    """Run validate -> perceive -> track -> rules -> analyst explain for a single frame."""
+    """Run validate -> perceive -> track -> rules -> second look -> analyst explain for a single frame."""
     config = cfg or load_config()
     active_cache_path = cache_path if cache_path is not None else DEFAULT_CACHE_PATH
     frame = (
@@ -178,7 +332,7 @@ def process_frame(
         text=frame.text,
         battery=frame.battery,
         altitude=frame.altitude_m,
-        follow_up_of=frame.follow_up,
+        follow_up_of=frame.follow_up_of,
     )
 
     # Step 2: Perceive (Gemini + cache + safety net, or keyword fallback).
@@ -230,6 +384,29 @@ def process_frame(
     if not ai_error and analyst_errors:
         ai_error = analyst_errors[0]
 
+    # Step 5: Second look (if unclear person, fire, smoke, or unknown).
+    second_looks: list[SecondLookOutcome] = []
+    pending_second_looks: list[SecondLookRequest] = []
+    if evaluation.second_look_requests:
+        if auto_second_look and frame.follow_up and frame.follow_up.strip():
+            outcome = submit_second_look(
+                conn,
+                frame,
+                frame.follow_up,
+                evaluation.second_look_requests,
+                config,
+                use_ai=use_ai,
+                run_analyst=run_analyst,
+                api_key=api_key,
+                cache_path=active_cache_path,
+                perception_client=perception_client,
+                analyst_client=analyst_client,
+            )
+            if outcome is not None:
+                second_looks.append(outcome)
+        else:
+            pending_second_looks = list(evaluation.second_look_requests)
+
     # Build event logs.
     time_str = frame.time.strftime("%H:%M")
     if tracked:
@@ -246,6 +423,8 @@ def process_frame(
         detections=tracked,
         evaluation=evaluation,
         analyses=analyses,
+        second_looks=second_looks,
+        pending_second_looks=pending_second_looks,
         logs=logs,
     )
 
@@ -282,8 +461,22 @@ def run_scenario(
     ]
     batch_err: Optional[str] = None
     if use_ai and batch_cache:
+        batch_inputs = list(validated)
+        for f in validated:
+            if f.follow_up and f.follow_up.strip():
+                batch_inputs.append(
+                    FrameInput(
+                        frame_id=f"{f.frame_id}-2",
+                        drone_id=f.drone_id,
+                        time=f.time + timedelta(seconds=15),
+                        zone=f.zone,
+                        battery=f.battery,
+                        altitude_m=f.altitude_m,
+                        text=f.follow_up,
+                    )
+                )
         _, batch_err = perceive_batch(
-            validated,
+            batch_inputs,
             config,
             api_key=api_key,
             cache_path=active_cache_path,

@@ -39,7 +39,7 @@
     "incident_window_s": 600
   },
   "model": "gemini-3.5-flash-lite",
-  "prompt_version": "v1",
+  "prompt_version": "v2",
   "owner_vehicle": {
     "label": "Owner vehicle",
     "type": "vehicle",

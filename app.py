@@ -29,6 +29,7 @@ from core.pipeline import (
     partition_monitor_alerts,
     process_frame,
     run_scenario,
+    submit_second_look,
 )
 from core.rules import get_blind_spots
 
@@ -58,6 +59,12 @@ def _record_logs(results: list[FrameResult]) -> None:
                     "log": line,
                 }
             )
+        for sl in res.second_looks:
+            st.session_state["second_looks"].append(sl)
+        if res.pending_second_looks:
+            st.session_state["pending_second_looks"].append(
+                (res.frame, res.pending_second_looks)
+            )
 
 
 def _init_session(*, load_demo: bool) -> None:
@@ -69,6 +76,8 @@ def _init_session(*, load_demo: bool) -> None:
 
     st.session_state["db_path"] = db_path
     st.session_state["event_logs"] = []
+    st.session_state["second_looks"] = []
+    st.session_state["pending_second_looks"] = []
     st.session_state["demo_frames"] = demo_frames
     st.session_state["demo_index"] = 0
     st.session_state["ask_history"] = []
@@ -239,6 +248,64 @@ def main() -> None:
                 summary = summarise_session(conn, cfg, api_key=api_key)
                 st.session_state["session_summary"] = f"{summary.text} ({summary.model})"
                 st.rerun()
+
+            pending_sls = st.session_state.get("pending_second_looks", [])
+            if pending_sls:
+                st.subheader("Pending Second Look (drone movement simulated)")
+                for idx_sl, (orig_f, reqs) in enumerate(list(pending_sls)):
+                    with st.form(f"second_look_form_{orig_f.frame_id}_{idx_sl}"):
+                        st.write(
+                            f"Follow-up requested for `{orig_f.frame_id}` in **{orig_f.zone}** "
+                            f"({', '.join(r.obj_type for r in reqs)}) — _drone movement simulated_"
+                        )
+                        fu_text = st.text_input(
+                            "Follow-up observation",
+                            key=f"fu_text_{orig_f.frame_id}_{idx_sl}",
+                            placeholder="Describe what the closer look shows...",
+                        )
+                        fu_submit = st.form_submit_button("Submit Follow-up")
+                    if fu_submit:
+                        if not fu_text.strip():
+                            st.error("Please enter a follow-up observation.")
+                        else:
+                            outcome = submit_second_look(
+                                conn, orig_f, fu_text, reqs, cfg, api_key=api_key
+                            )
+                            if outcome is not None:
+                                st.session_state["second_looks"].append(outcome)
+                            st.session_state["pending_second_looks"] = [
+                                item for item in pending_sls if item[0].frame_id != orig_f.frame_id
+                            ]
+                            st.rerun()
+
+            second_looks = st.session_state.get("second_looks", [])
+            if second_looks:
+                st.subheader("Second Look Results (drone movement simulated)")
+                for sl in reversed(second_looks):
+                    with st.expander(
+                        f"{sl.original_frame_id} -> {sl.follow_up_frame_id} ({sl.zone}) | "
+                        f"{sl.outcome.upper()} | {sl.simulated_note}",
+                        expanded=True,
+                    ):
+                        c_before, c_after = st.columns(2)
+                        with c_before:
+                            st.markdown("**Before**")
+                            st.write(f"Frame `{sl.original_frame_id}`: {sl.before_text}")
+                            st.write(
+                                "Alerts: "
+                                + (", ".join(sl.before_alerts) if sl.before_alerts else "None")
+                            )
+                        with c_after:
+                            st.markdown("**After**")
+                            st.write(
+                                f"Frame `{sl.follow_up_frame_id}` (`follow_up_of={sl.original_frame_id}`): "
+                                f"{sl.after_text}"
+                            )
+                            st.write(
+                                "Alerts (retained + new): "
+                                + (", ".join(sl.after_alerts) if sl.after_alerts else "None")
+                            )
+                        st.caption(f"Outcome: **{sl.outcome}** ({sl.simulated_note})")
 
             st.subheader(f"Event Logs ({active_label})")
             logs = st.session_state.get("event_logs", [])

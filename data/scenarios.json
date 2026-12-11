@@ -51,6 +51,26 @@
       "follow_up": null
     },
     {
+      "frame_id": "F005A",
+      "drone_id": "D1",
+      "time": "2026-12-10T01:00:00",
+      "zone": "back_gate",
+      "battery": 90,
+      "altitude_m": 28,
+      "text": "A dark shape is visible near the back gate.",
+      "follow_up": "A person in dark clothes is standing at the back gate."
+    },
+    {
+      "frame_id": "F005B",
+      "drone_id": "D1",
+      "time": "2026-12-10T11:30:00",
+      "zone": "storage_shed",
+      "battery": 87,
+      "altitude_m": 25,
+      "text": "Possible smoke near the shed, hard to tell.",
+      "follow_up": "It is only morning mist. No smoke."
+    },
+    {
       "frame_id": "F006",
       "drone_id": "D1",
       "time": "2026-12-10T11:45:00",

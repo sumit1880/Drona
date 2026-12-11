@@ -66,8 +66,24 @@ def test_demo_scenario_end_to_end(tmp_path: Path) -> None:
     f012_rules = {a["rule_id"] for a in all_alerts if a["frame_id"] == "F012"}
     assert {"R5", "R8"}.issubset(f012_rules)
 
-    # All demo frames are indexed in SQLite.
-    assert len(list_frames(conn)) == len(demo_frames)
+    # Demo Second Look cases (F005A confirmed R1, F005B not_confirmed but R5 retained).
+    frames_by_id = {f["id"]: f for f in list_frames(conn)}
+    assert frames_by_id["F005A"]["follow_up_of"] is None
+    assert frames_by_id["F005A-2"]["follow_up_of"] == "F005A"
+    assert frames_by_id["F005B"]["follow_up_of"] is None
+    assert frames_by_id["F005B-2"]["follow_up_of"] == "F005B"
+
+    second_looks = [sl for r in results for sl in r.second_looks]
+    sl_by_orig = {sl.original_frame_id: sl for sl in second_looks}
+    assert sl_by_orig["F005A"].outcome == "confirmed"
+    assert sl_by_orig["F005A"].simulated_note == "drone movement simulated"
+    assert any(a["rule_id"] == "R1" and a["frame_id"] == "F005A-2" for a in all_alerts)
+
+    assert sl_by_orig["F005B"].outcome == "not_confirmed"
+    assert any(a["rule_id"] == "R5" and a["frame_id"] == "F005B" for a in all_alerts)
+
+    # All demo frames + 2 follow-up frames are indexed in SQLite.
+    assert len(list_frames(conn)) == len(demo_frames) + 2
     conn.close()
 
 
@@ -331,11 +347,15 @@ def test_pipeline_with_batch_cache_and_analyst(tmp_path: Path) -> None:
     demo_frames = load_scenario_frames("demo", SCENARIOS_PATH)
 
     def perc_handler(kwargs):
-        # Single batch request returning objects for demo frames.
+        # Single batch request returning objects for demo frames (including follow-ups).
         items = []
         for f in demo_frames:
             if f.frame_id in ("F001", "F002", "F003"):
                 objs = [{"type": "person", "colour": "black", "description": "black hoodie", "certainty": "clear"}]
+            elif f.frame_id == "F005A":
+                objs = [{"type": "unknown", "certainty": "unclear"}]
+            elif f.frame_id == "F005B":
+                objs = [{"type": "smoke", "certainty": "unclear"}]
             elif f.frame_id == "F006":
                 objs = [{"type": "vehicle", "colour": "silver", "make": "Toyota", "plate": "OWN-101", "certainty": "clear"}]
             elif f.frame_id == "F008":
@@ -349,6 +369,13 @@ def test_pipeline_with_batch_cache_and_analyst(tmp_path: Path) -> None:
             else:
                 objs = []
             items.append({"frame_id": f.frame_id, "objects": objs})
+            if f.follow_up:
+                fu_objs = (
+                    [{"type": "person", "colour": "dark", "description": "dark clothes", "certainty": "clear"}]
+                    if f.frame_id == "F005A"
+                    else []
+                )
+                items.append({"frame_id": f"{f.frame_id}-2", "objects": fu_objs})
         return _FakeResponse(json.dumps({"items": items}))
 
     perc_client = _FakeClient(perc_handler)
@@ -429,7 +456,11 @@ def test_warm_demo_cache_makes_zero_api_calls(tmp_path: Path) -> None:
     demo_frames = load_scenario_frames("demo", SCENARIOS_PATH)
 
     def perc_handler(_kwargs):
-        items = [{"frame_id": f.frame_id, "objects": []} for f in demo_frames]
+        items = []
+        for f in demo_frames:
+            items.append({"frame_id": f.frame_id, "objects": []})
+            if f.follow_up:
+                items.append({"frame_id": f"{f.frame_id}-2", "objects": []})
         return _FakeResponse(json.dumps({"items": items}))
 
     def analyst_handler(kwargs):
@@ -502,6 +533,79 @@ def test_partition_monitor_alerts_and_timeout_config() -> None:
         ("WARNING", 5),
         ("WARNING", 1),
     ]
+
+
+def test_second_look_one_per_incident_and_eval_three_modes(tmp_path: Path) -> None:
+    from core.pipeline import submit_second_look
+    from eval import run_eval
+
+    cfg = load_config(CONFIG_PATH)
+    assert cfg.prompt_version == "v2"
+    conn = init_db(tmp_path / "sl_once.db")
+
+    res = process_frame(
+        conn,
+        FrameInput(
+            frame_id="SL01",
+            drone_id="D1",
+            time="2026-12-10T11:30:00",
+            zone="storage_shed",
+            battery=85,
+            altitude_m=25,
+            text="Possible smoke near the shed, hard to tell.",
+            follow_up=None,
+        ),
+        cfg,
+        use_ai=False,
+        run_analyst=False,
+    )
+    assert len(res.pending_second_looks) == 1
+    first = submit_second_look(
+        conn,
+        res.frame,
+        "It is only morning mist. No smoke.",
+        res.pending_second_looks,
+        cfg,
+        use_ai=False,
+        run_analyst=False,
+    )
+    assert first is not None
+    assert first.outcome == "not_confirmed"
+    assert any(a["rule_id"] == "R5" for a in list_alerts(conn))
+
+    # Second follow-up on the same incident/frame is blocked (one second look per incident).
+    second = submit_second_look(
+        conn,
+        res.frame,
+        "Actually there is smoke.",
+        res.pending_second_looks,
+        cfg,
+        use_ai=False,
+        run_analyst=False,
+    )
+    assert second is None
+    conn.close()
+
+    # Eval in Gemini failure case: gemini_only must NOT fall back to keywords.
+    def failing_handler(_kwargs):
+        raise RuntimeError("AI down")
+
+    reports = run_eval(
+        eval_path=Path(__file__).resolve().parent.parent / "data" / "eval_scenarios.json",
+        output_path=None,
+        cfg=cfg,
+        cache_path=tmp_path / "eval_cache.json",
+        client=_FakeClient(failing_handler),
+        pause_s=0.0,
+    )
+    by_mode = {r.mode: r for r in reports}
+    assert by_mode["gemini_only"].total_ai_failures == 24
+    # In S01 (night person), gemini_only must miss R1 when AI fails (never counts keyword output as Gemini),
+    # whereas gemini_plus_safety_net catches R1 via the safety net.
+    s01_gemini = next(o for o in by_mode["gemini_only"].outcomes if o.scenario_id == "S01")
+    s01_net = next(o for o in by_mode["gemini_plus_safety_net"].outcomes if o.scenario_id == "S01")
+    assert s01_gemini.missed == ["R1"]
+    assert s01_net.passed is True
 
 
 def test_ai_failure_still_alerts_and_uses_template_analyst(tmp_path: Path) -> None:

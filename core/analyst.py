@@ -54,20 +54,26 @@ RULE_TEMPLATE_RECOMMENDATIONS: dict[str, str] = {
 }
 
 _EXPLAIN_SYSTEM_PROMPT = (
-    "You are a concise drone security analyst. Given an incident and its alerts, explain what "
-    "happened citing frame IDs and provide one practical security recommendation."
+    "You are a concise drone security analyst. Report ONLY facts directly present in the incident, "
+    "alert, and frame data. Never guess or speculate about causes, motives, or intent. Never call "
+    "anyone an 'intruder', 'unauthorized', 'unauthorised', 'trespasser', or 'suspect'. Always use "
+    "each alert's own exact severity (CRITICAL, HIGH, MEDIUM, or WARNING) without changing it. "
+    "Cite exact frame IDs and provide one practical recommendation."
 )
 
 _ASK_SYSTEM_PROMPT = (
     "You are a read-only drone security analyst answering operator questions about recorded "
     "observations, alerts, and visits. Use the provided tools (search_observations, get_alerts, "
-    "get_visits) to look up facts before answering. Always cite exact frame IDs (e.g. F001) "
-    "supporting your answer. If nothing matches, say so clearly."
+    "get_visits) and report ONLY facts directly present in the tool outputs. Never guess causes "
+    "or call anyone an 'intruder', 'unauthorized', or 'unauthorised'. Use each alert's own exact "
+    "severity and always cite exact frame IDs (e.g. F001) supporting your answer. If nothing matches, "
+    "say so clearly."
 )
 
 _SUMMARY_SYSTEM_PROMPT = (
-    "You are a drone security analyst. Summarise the entire monitoring session in exactly one "
-    "clear, factual sentence mentioning key incidents, alerts, or notable activity with frame IDs."
+    "You are a drone security analyst. Summarise the monitoring session in exactly one factual "
+    "sentence using ONLY facts in the data. Never guess causes or call anyone an 'intruder', "
+    "'unauthorized', or 'unauthorised'. Preserve each alert's own severity and cite key frame IDs."
 )
 
 

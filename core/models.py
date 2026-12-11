@@ -91,6 +91,7 @@ class FrameInput(BaseModel):
     altitude_m: float
     text: Optional[str] = None
     follow_up: Optional[str] = None
+    follow_up_of: Optional[str] = None
 
     @field_validator("time", mode="after")
     @classmethod

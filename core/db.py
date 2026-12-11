@@ -260,6 +260,21 @@ def update_incident_status(conn: sqlite3.Connection, incident_id: int, status: s
     conn.commit()
 
 
+def update_incident_verification(conn: sqlite3.Connection, incident_id: int, verification: str) -> None:
+    """Update incident verification state (e.g., confirmed or not_confirmed)."""
+    conn.execute("UPDATE incidents SET verification = ? WHERE id = ?", (verification, incident_id))
+    conn.commit()
+
+
+def has_follow_up_frame(conn: sqlite3.Connection, original_frame_id: str) -> bool:
+    """Return True if a follow-up frame already exists for original_frame_id."""
+    row = conn.execute(
+        "SELECT 1 FROM frames WHERE follow_up_of = ? LIMIT 1",
+        (original_frame_id,),
+    ).fetchone()
+    return row is not None
+
+
 def insert_analysis(
     conn: sqlite3.Connection,
     incident_id: Optional[int],
